@@ -16,7 +16,9 @@ const CONFIG = {
   REACH_DISTANCE: 5,
   ZOMBIE_COUNT: 5,
   ZOMBIE_SPEED: 1.25,
+  ZOMBIE_HEIGHT: 1.8,
   ZOMBIE_HIT_DISTANCE: 1.1,
+  ZOMBIE_VERTICAL_HIT_TOLERANCE: 0.1,
   ZOMBIE_DAMAGE: 10,
   INVINCIBLE_SECONDS: 1,
   PLAYER_MAX_HEALTH: 100,
@@ -27,6 +29,7 @@ const CONFIG = {
   CROUCH_SPEED: 2.2,
   PLAYER_RADIUS: 0.49,
   COLLISION_EPSILON: 0.0001,
+  SNEAK_SUPPORT_TOLERANCE: 0.08,
   MELEE_DISTANCE: 4.5,
   MELEE_DAMAGE: 34,
   MELEE_COOLDOWN_SECONDS: 0.35,
@@ -622,6 +625,14 @@ function getPlayerGroundHeight(feetPosition) {
   return highestGround;
 }
 
+function hasSneakSupport(feetPosition) {
+  const groundHeight = getPlayerGroundHeight(feetPosition);
+  return (
+    Number.isFinite(groundHeight) &&
+    Math.abs(groundHeight - feetPosition.y) <= CONFIG.SNEAK_SUPPORT_TOLERANCE
+  );
+}
+
 function resetPlayer() {
   const spawnHeight = getTerrainHeight(0, 0);
   playerPosition.set(0.5, spawnHeight + 1.001, 0.5);
@@ -684,9 +695,7 @@ function updatePlayer(dt) {
   nextXPosition.x += movement.x;
   const canMoveX = canPlayerOccupy(nextXPosition);
   const hasSneakSupportX =
-    !state.isCrouching ||
-    !state.isOnGround ||
-    getPlayerGroundHeight(nextXPosition) !== -Infinity;
+    !state.isCrouching || hasSneakSupport(nextXPosition);
   if (canMoveX && hasSneakSupportX) {
     playerPosition.x = nextXPosition.x;
   }
@@ -695,9 +704,7 @@ function updatePlayer(dt) {
   nextZPosition.z += movement.z;
   const canMoveZ = canPlayerOccupy(nextZPosition);
   const hasSneakSupportZ =
-    !state.isCrouching ||
-    !state.isOnGround ||
-    getPlayerGroundHeight(nextZPosition) !== -Infinity;
+    !state.isCrouching || hasSneakSupport(nextZPosition);
   if (canMoveZ && hasSneakSupportZ) {
     playerPosition.z = nextZPosition.z;
   }
@@ -1075,7 +1082,7 @@ function canZombieOccupy(position) {
   const minZ = position.z - radius;
   const maxZ = position.z + radius;
   const minY = position.y;
-  const maxY = position.y + 1.8;
+  const maxY = position.y + CONFIG.ZOMBIE_HEIGHT;
 
   for (let x = Math.floor(minX); x <= Math.floor(maxX); x += 1) {
     for (let z = Math.floor(minZ); z <= Math.floor(maxZ); z += 1) {
@@ -1087,6 +1094,27 @@ function canZombieOccupy(position) {
     }
   }
   return true;
+}
+
+function isPlayerTouchingZombie(zombie) {
+  const horizontalDistance = Math.hypot(
+    playerPosition.x - zombie.position.x,
+    playerPosition.z - zombie.position.z,
+  );
+  const playerBottom = playerPosition.y;
+  const playerTop = playerBottom + getPlayerHeight();
+  const zombieBottom = zombie.position.y;
+  const zombieTop = zombieBottom + CONFIG.ZOMBIE_HEIGHT;
+  const verticalGap = Math.max(
+    zombieBottom - playerTop,
+    playerBottom - zombieTop,
+    0,
+  );
+
+  return (
+    horizontalDistance < CONFIG.ZOMBIE_HIT_DISTANCE &&
+    verticalGap <= CONFIG.ZOMBIE_VERTICAL_HIT_TOLERANCE
+  );
 }
 
 function spawnZombies() {
@@ -1142,8 +1170,8 @@ function updateZombies(dt) {
       zombie.userData.verticalSpeed = 0;
     }
 
-    if (distance < CONFIG.ZOMBIE_HIT_DISTANCE && state.invincibleSeconds <= 0) {
-      applyZombieDamage();
+    if (isPlayerTouchingZombie(zombie) && state.invincibleSeconds <= 0) {
+      applyZombieDamage(zombie);
     }
   }
 }
@@ -1229,33 +1257,25 @@ function updateZombieRespawns(dt) {
 function getTargetZombie(event) {
   camera.updateMatrixWorld(true);
   raycaster.setFromCamera(getAimNdc(event), camera);
-  const attackDirection = raycaster.ray.direction;
-  const attackOrigin = raycaster.ray.origin;
-  let targetZombie = null;
-  let nearestHitDistance = CONFIG.MELEE_DISTANCE;
-
   for (const zombie of zombieList) {
-    if (zombie.userData.isDead) {
+    zombie.updateMatrixWorld(true);
+  }
+
+  const intersections = raycaster.intersectObjects(zombieList, true);
+  for (const intersection of intersections) {
+    if (intersection.distance > CONFIG.MELEE_DISTANCE) {
       continue;
     }
 
-    const torsoPosition = zombie.position.clone();
-    torsoPosition.y += 1.05;
-    const toTorso = torsoPosition.sub(attackOrigin);
-    const hitDistance = toTorso.dot(attackDirection);
-    if (hitDistance <= 0 || hitDistance > CONFIG.MELEE_DISTANCE) {
-      continue;
+    let targetZombie = intersection.object;
+    while (targetZombie && !zombieList.includes(targetZombie)) {
+      targetZombie = targetZombie.parent;
     }
-
-    const closestPoint = attackOrigin.clone()
-      .addScaledVector(attackDirection, hitDistance);
-    const distanceFromAim = torsoPosition.distanceTo(closestPoint);
-    if (distanceFromAim <= 0.9 && hitDistance < nearestHitDistance) {
-      nearestHitDistance = hitDistance;
-      targetZombie = zombie;
+    if (targetZombie && !targetZombie.userData.isDead) {
+      return targetZombie;
     }
   }
-  return targetZombie;
+  return null;
 }
 
 function attackTargetZombie(targetZombie) {
@@ -1293,22 +1313,14 @@ function attackTargetZombie(targetZombie) {
   }
 }
 
-function applyZombieDamage() {
+function applyZombieDamage(zombie) {
   state.health = Math.max(0, state.health - CONFIG.ZOMBIE_DAMAGE);
   state.invincibleSeconds = CONFIG.INVINCIBLE_SECONDS;
   updateHealthBar();
   showDamageEffect();
   playGameSound(55, 0.16, 0.12);
 
-  let knockbackDirection = playerPosition.clone();
-  const nearestZombie = zombieList.find((zombie) =>
-    zombie.position.distanceTo(playerPosition) < CONFIG.ZOMBIE_HIT_DISTANCE,
-  );
-  if (nearestZombie) {
-    knockbackDirection.sub(nearestZombie.position);
-  } else {
-    knockbackDirection.set(0, 0, 1);
-  }
+  const knockbackDirection = playerPosition.clone().sub(zombie.position);
   knockbackDirection.y = 0;
   if (knockbackDirection.lengthSq() > 0) {
     knockbackDirection.normalize();
