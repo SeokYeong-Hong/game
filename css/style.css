@@ -1,0 +1,254 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: #89b9d7;
+  color: white;
+  font-family: "Malgun Gothic", sans-serif;
+}
+
+#game-container,
+#game-container canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#start-button {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 10;
+  padding: 16px 28px;
+  border: 3px solid white;
+  border-radius: 4px;
+  background: #4a9b48;
+  color: white;
+  font-size: 20px;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+#crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+  pointer-events: none;
+}
+
+#crosshair::before,
+#crosshair::after {
+  content: "";
+  position: absolute;
+  background: white;
+  box-shadow: 0 0 2px black;
+}
+
+#crosshair::before {
+  left: 8px;
+  top: 0;
+  width: 2px;
+  height: 18px;
+}
+
+#crosshair::after {
+  left: 0;
+  top: 8px;
+  width: 18px;
+  height: 2px;
+}
+
+#health-bar {
+  position: absolute;
+  left: 20px;
+  top: 20px;
+  width: 220px;
+  height: 24px;
+  border: 3px solid rgba(20, 20, 20, 0.9);
+  background: #381414;
+  z-index: 5;
+}
+
+#health-bar-fill {
+  width: 100%;
+  height: 100%;
+  background: #d83b3b;
+  transition: width 160ms linear;
+}
+
+#rpg-status {
+  position: absolute;
+  left: 20px;
+  top: 52px;
+  width: 220px;
+  z-index: 5;
+  padding: 8px;
+  border: 2px solid rgba(20, 20, 20, 0.9);
+  background: rgba(30, 34, 38, 0.82);
+  font-size: 13px;
+}
+
+.rpg-row {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+#xp-bar {
+  height: 10px;
+  border: 1px solid #202020;
+  background: #252525;
+}
+
+#xp-bar-fill {
+  width: 0;
+  height: 100%;
+  background: #56b8d8;
+  transition: width 180ms linear;
+}
+
+#xp-text {
+  display: block;
+  margin-top: 4px;
+  text-align: right;
+  font-size: 11px;
+}
+
+#quest-panel {
+  position: absolute;
+  right: 20px;
+  top: 20px;
+  min-width: 190px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-left: 4px solid #e2bd53;
+  background: rgba(30, 34, 38, 0.82);
+  font-size: 13px;
+  text-shadow: 1px 1px 2px black;
+}
+
+.quest-label {
+  color: #e2bd53;
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.rpg-control {
+  color: #d9e1e5;
+  font-size: 11px;
+}
+
+#inventory-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+  z-index: 5;
+}
+
+.inventory-slot {
+  position: relative;
+  width: 82px;
+  height: 82px;
+  border: 3px solid #303030;
+  background: rgba(40, 40, 40, 0.82);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.inventory-slot.is-selected {
+  border-color: #ff4a4a;
+  background: rgba(60, 60, 60, 0.92);
+}
+
+.inventory-key {
+  position: absolute;
+  left: 5px;
+  top: 2px;
+  color: #eeeeee;
+  font-size: 12px;
+}
+
+.inventory-color {
+  width: 38px;
+  height: 38px;
+  image-rendering: pixelated;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+}
+
+.inventory-color.grass {
+  background: #62a84d;
+}
+
+.inventory-color.wood {
+  background: #9a6638;
+}
+
+.inventory-color.stone {
+  background: #858585;
+}
+
+.inventory-color.brick {
+  background: #a95d45;
+}
+
+.inventory-name {
+  margin-top: 4px;
+  font-size: 12px;
+  text-shadow: 1px 1px 2px black;
+}
+
+#game-over {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: rgba(20, 20, 20, 0.78);
+  text-align: center;
+}
+
+#game-over h1 {
+  margin: 0;
+  color: #e34b4b;
+  font-size: 64px;
+}
+
+.is-hidden {
+  display: none !important;
+}
+
+#message {
+  position: absolute;
+  left: 50%;
+  top: 15%;
+  transform: translateX(-50%);
+  z-index: 8;
+  padding: 8px 12px;
+  border-radius: 3px;
+  background: rgba(20, 20, 20, 0.65);
+  opacity: 0;
+  transition: opacity 180ms;
+}
+
+#message.is-visible {
+  opacity: 1;
+}

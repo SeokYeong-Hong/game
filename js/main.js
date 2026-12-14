@@ -1,0 +1,1091 @@
+/**
+ * main.js
+ * 역할: 3D 복셀 세계의 생성, 이동, 블록 상호작용, 좀비와 저장을 담당한다.
+ * 사용처: index.html에서 Three.js와 함께 불러온다.
+ * 의존: Three.js r128, Live Server의 일반 정적 파일 환경
+ */
+
+// ===== 1. 설정 =====
+const CONFIG = {
+  CHUNK_SIZE: 16,
+  RENDER_DISTANCE: 2,
+  MAX_TERRAIN_HEIGHT: 15,
+  GRAVITY: 20,
+  JUMP_POWER: 8,
+  PLAYER_SPEED: 5,
+  REACH_DISTANCE: 5,
+  ZOMBIE_COUNT: 5,
+  ZOMBIE_SPEED: 1.25,
+  ZOMBIE_HIT_DISTANCE: 1.1,
+  ZOMBIE_DAMAGE: 10,
+  INVINCIBLE_SECONDS: 1,
+  PLAYER_MAX_HEALTH: 100,
+  PLAYER_HEIGHT: 1.8,
+  PLAYER_EYE_HEIGHT: 1.62,
+  PLAYER_RADIUS: 0.32,
+  MELEE_DISTANCE: 2,
+  MELEE_DAMAGE: 34,
+  ZOMBIE_MAX_HEALTH: 68,
+  QUEST_ZOMBIE_GOAL: 5,
+  XP_PER_ZOMBIE: 30,
+  GOLD_PER_ZOMBIE: 8,
+};
+
+const STORAGE_KEY = "voxelFrontier:changedBlocks:v1";
+const RPG_STORAGE_KEY = "voxelFrontier:rpg:v1";
+const INVENTORY_TYPES = ["grass", "wood", "stone", "brick"];
+
+// ===== 2. 화면과 상태 =====
+const gameContainer = document.getElementById("game-container");
+const startButton = document.getElementById("start-button");
+const healthBarFill = document.getElementById("health-bar-fill");
+const inventorySlots = document.querySelectorAll(".inventory-slot");
+const gameOverScreen = document.getElementById("game-over");
+const messageElement = document.getElementById("message");
+const playerLevelElement = document.getElementById("player-level");
+const playerGoldElement = document.getElementById("player-gold");
+const xpBarFill = document.getElementById("xp-bar-fill");
+const xpText = document.getElementById("xp-text");
+const questProgressElement = document.getElementById("quest-progress");
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x7894a8);
+scene.fog = new THREE.Fog(0x7894a8, 24, 58);
+
+const camera = new THREE.PerspectiveCamera(
+  70,
+  window.innerWidth / window.innerHeight,
+  0.1,
+  150,
+);
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+gameContainer.appendChild(renderer.domElement);
+
+const ambientLight = new THREE.HemisphereLight(0xbfd9ee, 0x405040, 1.05);
+scene.add(ambientLight);
+
+const sunLight = new THREE.DirectionalLight(0xffffff, 0.65);
+sunLight.position.set(30, 50, 20);
+scene.add(sunLight);
+
+const clock = new THREE.Clock();
+const raycaster = new THREE.Raycaster();
+raycaster.far = CONFIG.REACH_DISTANCE;
+
+const state = {
+  isStarted: false,
+  isGameOver: false,
+  selectedBlockType: "grass",
+  health: CONFIG.PLAYER_MAX_HEALTH,
+  invincibleSeconds: 0,
+  verticalSpeed: 0,
+  isOnGround: false,
+  yaw: 0,
+  pitch: 0,
+  keys: {},
+  level: 1,
+  experience: 0,
+  gold: 0,
+  questKillCount: 0,
+  isQuestComplete: false,
+};
+
+const playerPosition = new THREE.Vector3(0, 10, 0);
+const chunkMap = new Map();
+const changedBlockMap = new Map();
+const zombieList = [];
+const particleList = [];
+
+// ===== 3. 텍스처 =====
+function createPixelTexture(colors) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 16;
+  canvas.height = 16;
+  const context = canvas.getContext("2d");
+  context.fillStyle = colors.base;
+  context.fillRect(0, 0, 16, 16);
+
+  for (let y = 0; y < 16; y += 1) {
+    for (let x = 0; x < 16; x += 1) {
+      const randomValue = (x * 13 + y * 17 + x * y * 3) % 10;
+      if (randomValue < 4) {
+        context.fillStyle = colors.dark;
+        context.fillRect(x, y, 1, 1);
+      } else if (randomValue === 9) {
+        context.fillStyle = colors.light;
+        context.fillRect(x, y, 1, 1);
+      }
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.magFilter = THREE.NearestFilter;
+  texture.minFilter = THREE.NearestFilter;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+const textureMap = {
+  grassTop: createPixelTexture({ base: "#66a84d", dark: "#4b8738", light: "#82bc64" }),
+  grassSide: createPixelTexture({ base: "#6f4f30", dark: "#573922", light: "#8a663e" }),
+  dirt: createPixelTexture({ base: "#846044", dark: "#68472f", light: "#9b7959" }),
+  stone: createPixelTexture({ base: "#85898a", dark: "#686b6c", light: "#a4a7a7" }),
+  wood: createPixelTexture({ base: "#9a6a3a", dark: "#74502d", light: "#b78450" }),
+  brick: createPixelTexture({ base: "#a95d45", dark: "#7d4033", light: "#c87a62" }),
+  snow: createPixelTexture({ base: "#edf5f4", dark: "#cbdada", light: "#ffffff" }),
+};
+
+function createBlockMaterials(blockType) {
+  const dirt = new THREE.MeshLambertMaterial({ map: textureMap.dirt });
+  const side = new THREE.MeshLambertMaterial({ map: textureMap.grassSide });
+  const stone = new THREE.MeshLambertMaterial({ map: textureMap.stone });
+
+  if (blockType === "grass") {
+    const top = new THREE.MeshLambertMaterial({ map: textureMap.grassTop });
+    return [side, side, top, dirt, side, side];
+  }
+  if (blockType === "wood") {
+    const wood = new THREE.MeshLambertMaterial({ map: textureMap.wood });
+    return [wood, wood, wood, wood, wood, wood];
+  }
+  if (blockType === "brick") {
+    const brick = new THREE.MeshLambertMaterial({ map: textureMap.brick });
+    return [brick, brick, brick, brick, brick, brick];
+  }
+  if (blockType === "snow") {
+    const snow = new THREE.MeshLambertMaterial({ map: textureMap.snow });
+    return [snow, snow, snow, dirt, snow, snow];
+  }
+  return [stone, stone, stone, stone, stone, stone];
+}
+
+const blockMaterials = {
+  grass: createBlockMaterials("grass"),
+  dirt: createBlockMaterials("dirt"),
+  stone: createBlockMaterials("stone"),
+  wood: createBlockMaterials("wood"),
+  brick: createBlockMaterials("brick"),
+  snow: createBlockMaterials("snow"),
+};
+
+// ===== 4. 좌표와 지형 =====
+function getChunkKey(chunkX, chunkZ) {
+  return chunkX + "," + chunkZ;
+}
+
+function getBlockKey(x, y, z) {
+  return x + "," + y + "," + z;
+}
+
+function getChunkCoordinates(x, z) {
+  const chunkX = Math.floor(x / CONFIG.CHUNK_SIZE);
+  const chunkZ = Math.floor(z / CONFIG.CHUNK_SIZE);
+  return { chunkX: chunkX, chunkZ: chunkZ };
+}
+
+function getTerrainHeight(x, z) {
+  const largeWave = Math.sin(x * 0.09) * 3.2;
+  const crossWave = Math.cos(z * 0.075) * 2.8;
+  const detailWave = Math.sin((x + z) * 0.16) * 1.2;
+  const height = Math.floor(5 + largeWave + crossWave + detailWave);
+  return Math.max(3, Math.min(CONFIG.MAX_TERRAIN_HEIGHT, height));
+}
+
+function getBlockTypeAt(x, y, z) {
+  const blockKey = getBlockKey(x, y, z);
+  if (changedBlockMap.has(blockKey)) {
+    return changedBlockMap.get(blockKey);
+  }
+
+  const terrainHeight = getTerrainHeight(x, z);
+  if (y > terrainHeight) {
+    return null;
+  }
+  if (y === terrainHeight) {
+    return terrainHeight >= 13 ? "snow" : "grass";
+  }
+  if (y >= terrainHeight - 3) {
+    return "dirt";
+  }
+  return "stone";
+}
+
+// ===== 5. 청크와 조합 인스턴스 =====
+const blockGeometry = new THREE.BoxGeometry(1, 1, 1);
+
+function createChunk(chunkX, chunkZ) {
+  const chunkKey = getChunkKey(chunkX, chunkZ);
+  if (chunkMap.has(chunkKey)) {
+    return;
+  }
+
+  const chunkGroup = new THREE.Group();
+  chunkGroup.name = "chunk-" + chunkKey;
+  const minX = chunkX * CONFIG.CHUNK_SIZE;
+  const minZ = chunkZ * CONFIG.CHUNK_SIZE;
+
+  for (const blockType of Object.keys(blockMaterials)) {
+    const blockKeys = [];
+    for (let x = minX; x < minX + CONFIG.CHUNK_SIZE; x += 1) {
+      for (let z = minZ; z < minZ + CONFIG.CHUNK_SIZE; z += 1) {
+        const terrainHeight = getTerrainHeight(x, z);
+        for (let y = 0; y <= terrainHeight; y += 1) {
+          if (getBlockTypeAt(x, y, z) === blockType) {
+            blockKeys.push(getBlockKey(x, y, z));
+          }
+        }
+      }
+    }
+
+    for (const [key, changedType] of changedBlockMap.entries()) {
+      if (changedType !== blockType) {
+        continue;
+      }
+      const parts = key.split(",");
+      const x = Number(parts[0]);
+      const y = Number(parts[1]);
+      const z = Number(parts[2]);
+      const isInChunk =
+        x >= minX &&
+        x < minX + CONFIG.CHUNK_SIZE &&
+        z >= minZ &&
+        z < minZ + CONFIG.CHUNK_SIZE;
+      if (isInChunk && !blockKeys.includes(key)) {
+        blockKeys.push(key);
+      }
+    }
+
+    if (blockKeys.length === 0) {
+      continue;
+    }
+
+    // PERF: 청크 안 블록은 하나의 InstancedMesh로 묶어 드로 콜을 줄인다.
+    const mesh = new THREE.InstancedMesh(
+      blockGeometry,
+      blockMaterials[blockType],
+      blockKeys.length,
+    );
+    mesh.userData.blockKeys = blockKeys;
+    mesh.userData.chunkKey = chunkKey;
+    const transform = new THREE.Object3D();
+
+    blockKeys.forEach((key, index) => {
+      const parts = key.split(",");
+      transform.position.set(Number(parts[0]), Number(parts[1]), Number(parts[2]));
+      transform.updateMatrix();
+      mesh.setMatrixAt(index, transform.matrix);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    chunkGroup.add(mesh);
+  }
+
+  chunkMap.set(chunkKey, chunkGroup);
+  scene.add(chunkGroup);
+}
+
+function rebuildChunkAt(x, z) {
+  const chunkCoordinates = getChunkCoordinates(x, z);
+  const chunkKey = getChunkKey(chunkCoordinates.chunkX, chunkCoordinates.chunkZ);
+  const oldChunk = chunkMap.get(chunkKey);
+  if (!oldChunk) {
+    return;
+  }
+  scene.remove(oldChunk);
+  oldChunk.traverse((child) => {
+    if (child.isInstancedMesh) {
+      child.instanceMatrix.needsUpdate = false;
+    }
+  });
+  chunkMap.delete(chunkKey);
+  createChunk(chunkCoordinates.chunkX, chunkCoordinates.chunkZ);
+}
+
+function rebuildNeighborChunks(x, z) {
+  rebuildChunkAt(x - 1, z);
+  rebuildChunkAt(x + 1, z);
+  rebuildChunkAt(x, z - 1);
+  rebuildChunkAt(x, z + 1);
+  rebuildChunkAt(x, z);
+}
+
+function updateChunks() {
+  const currentChunk = getChunkCoordinates(
+    Math.floor(playerPosition.x),
+    Math.floor(playerPosition.z),
+  );
+
+  for (let chunkX = currentChunk.chunkX - CONFIG.RENDER_DISTANCE;
+    chunkX <= currentChunk.chunkX + CONFIG.RENDER_DISTANCE;
+    chunkX += 1) {
+    for (let chunkZ = currentChunk.chunkZ - CONFIG.RENDER_DISTANCE;
+      chunkZ <= currentChunk.chunkZ + CONFIG.RENDER_DISTANCE;
+      chunkZ += 1) {
+      createChunk(chunkX, chunkZ);
+    }
+  }
+
+  for (const [chunkKey, chunkGroup] of chunkMap.entries()) {
+    const parts = chunkKey.split(",");
+    const chunkX = Number(parts[0]);
+    const chunkZ = Number(parts[1]);
+    const distance =
+      Math.max(
+        Math.abs(chunkX - currentChunk.chunkX),
+        Math.abs(chunkZ - currentChunk.chunkZ),
+      );
+    if (distance > CONFIG.RENDER_DISTANCE + 1) {
+      scene.remove(chunkGroup);
+      chunkGroup.traverse((child) => {
+        if (child.isInstancedMesh) {
+          child.instanceMatrix.needsUpdate = false;
+        }
+      });
+      chunkMap.delete(chunkKey);
+    }
+  }
+}
+
+// ===== 6. 저장 =====
+function loadChangedBlocks() {
+  try {
+    const savedText = localStorage.getItem(STORAGE_KEY);
+    if (!savedText) {
+      return;
+    }
+    const savedData = JSON.parse(savedText);
+    if (!savedData || typeof savedData !== "object") {
+      console.warn("저장 형식이 올바르지 않아 변경 블록을 불러오지 않았습니다.");
+      return;
+    }
+
+    for (const [key, type] of Object.entries(savedData)) {
+      if (typeof key === "string" && (type === null || typeof type === "string")) {
+        changedBlockMap.set(key, type);
+      }
+    }
+  } catch (error) {
+    console.warn("저장 데이터를 읽지 못해 새 세계로 시작합니다.", error);
+  }
+}
+
+function saveChangedBlocks() {
+  try {
+    const savedData = Object.fromEntries(changedBlockMap.entries());
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(savedData));
+  } catch (error) {
+    console.warn("블록 변경 내용을 저장하지 못했습니다.", error);
+  }
+}
+
+function loadRpgProgress() {
+  try {
+    const savedText = localStorage.getItem(RPG_STORAGE_KEY);
+    if (!savedText) {
+      return;
+    }
+    const savedData = JSON.parse(savedText);
+    if (!savedData || typeof savedData !== "object") {
+      console.warn("RPG 저장 형식이 올바르지 않아 새 모험을 시작합니다.");
+      return;
+    }
+    state.level = Math.max(1, Number(savedData.level) || 1);
+    state.experience = Math.max(0, Number(savedData.experience) || 0);
+    state.gold = Math.max(0, Number(savedData.gold) || 0);
+    state.questKillCount = Math.max(0, Number(savedData.questKillCount) || 0);
+    state.isQuestComplete = Boolean(savedData.isQuestComplete);
+  } catch (error) {
+    console.warn("RPG 저장 데이터를 읽지 못해 새 모험을 시작합니다.", error);
+  }
+}
+
+function saveRpgProgress() {
+  try {
+    const savedData = {
+      level: state.level,
+      experience: state.experience,
+      gold: state.gold,
+      questKillCount: state.questKillCount,
+      isQuestComplete: state.isQuestComplete,
+    };
+    localStorage.setItem(RPG_STORAGE_KEY, JSON.stringify(savedData));
+  } catch (error) {
+    console.warn("RPG 진행 내용을 저장하지 못했습니다.", error);
+  }
+}
+
+function resetWorld() {
+  changedBlockMap.clear();
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch (error) {
+    console.warn("저장 데이터를 초기화하지 못했습니다.", error);
+  }
+
+  for (const chunkGroup of chunkMap.values()) {
+    scene.remove(chunkGroup);
+  }
+  chunkMap.clear();
+  updateChunks();
+  resetPlayer();
+  showMessage("세계가 초기화되었습니다.");
+  saveChangedBlocks();
+}
+
+// ===== 7. 플레이어와 충돌 =====
+function isBlockSolidAt(x, y, z) {
+  return getBlockTypeAt(Math.floor(x), Math.floor(y), Math.floor(z)) !== null;
+}
+
+function canPlayerOccupy(feetPosition) {
+  const minX = feetPosition.x - CONFIG.PLAYER_RADIUS;
+  const maxX = feetPosition.x + CONFIG.PLAYER_RADIUS;
+  const minZ = feetPosition.z - CONFIG.PLAYER_RADIUS;
+  const maxZ = feetPosition.z + CONFIG.PLAYER_RADIUS;
+  const minY = feetPosition.y;
+  const maxY = feetPosition.y + CONFIG.PLAYER_HEIGHT;
+
+  for (let x = Math.floor(minX); x <= Math.floor(maxX); x += 1) {
+    for (let z = Math.floor(minZ); z <= Math.floor(maxZ); z += 1) {
+      for (let y = Math.floor(minY); y <= Math.floor(maxY); y += 1) {
+        if (isBlockSolidAt(x, y, z)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function getPlayerGroundHeight(feetPosition) {
+  const minX = feetPosition.x - CONFIG.PLAYER_RADIUS;
+  const maxX = feetPosition.x + CONFIG.PLAYER_RADIUS;
+  const minZ = feetPosition.z - CONFIG.PLAYER_RADIUS;
+  const maxZ = feetPosition.z + CONFIG.PLAYER_RADIUS;
+  let highestGround = -Infinity;
+
+  for (let x = Math.floor(minX); x <= Math.floor(maxX); x += 1) {
+    for (let z = Math.floor(minZ); z <= Math.floor(maxZ); z += 1) {
+      for (let y = Math.floor(feetPosition.y); y >= 0; y -= 1) {
+        if (isBlockSolidAt(x, y, z)) {
+          highestGround = Math.max(highestGround, y + 1);
+          break;
+        }
+      }
+    }
+  }
+  return highestGround;
+}
+
+function resetPlayer() {
+  const spawnHeight = getTerrainHeight(0, 0);
+  playerPosition.set(0.5, spawnHeight + 1.001, 0.5);
+  state.verticalSpeed = 0;
+  state.isOnGround = false;
+  state.yaw = 0;
+  state.pitch = 0;
+  camera.position.set(
+    playerPosition.x,
+    playerPosition.y + CONFIG.PLAYER_EYE_HEIGHT,
+    playerPosition.z,
+  );
+  camera.rotation.order = "YXZ";
+  camera.rotation.set(state.pitch, state.yaw, 0);
+}
+
+function updatePlayer(dt) {
+  if (!state.isStarted || state.isGameOver) {
+    return;
+  }
+
+  const forwardDirection = new THREE.Vector3(
+    -Math.sin(state.yaw),
+    0,
+    -Math.cos(state.yaw),
+  );
+  const rightDirection = new THREE.Vector3(
+    Math.cos(state.yaw),
+    0,
+    -Math.sin(state.yaw),
+  );
+  const movement = new THREE.Vector3();
+
+  if (state.keys.KeyW) {
+    movement.add(forwardDirection);
+  }
+  if (state.keys.KeyS) {
+    movement.sub(forwardDirection);
+  }
+  if (state.keys.KeyD) {
+    movement.add(rightDirection);
+  }
+  if (state.keys.KeyA) {
+    movement.sub(rightDirection);
+  }
+  if (movement.lengthSq() > 0) {
+    movement.normalize().multiplyScalar(CONFIG.PLAYER_SPEED * dt);
+  }
+
+  const nextXPosition = playerPosition.clone();
+  nextXPosition.x += movement.x;
+  if (canPlayerOccupy(nextXPosition)) {
+    playerPosition.x = nextXPosition.x;
+  }
+
+  const nextZPosition = playerPosition.clone();
+  nextZPosition.z += movement.z;
+  if (canPlayerOccupy(nextZPosition)) {
+    playerPosition.z = nextZPosition.z;
+  }
+
+  state.verticalSpeed -= CONFIG.GRAVITY * dt;
+  const nextYPosition = playerPosition.clone();
+  nextYPosition.y += state.verticalSpeed * dt;
+  if (canPlayerOccupy(nextYPosition)) {
+    playerPosition.y = nextYPosition.y;
+    state.isOnGround = false;
+  } else {
+    if (state.verticalSpeed < 0) {
+      state.isOnGround = true;
+      const groundHeight = getPlayerGroundHeight(playerPosition);
+      if (groundHeight !== -Infinity) {
+        playerPosition.y = groundHeight + 0.001;
+      }
+    }
+    state.verticalSpeed = 0;
+  }
+
+  camera.position.set(
+    playerPosition.x,
+    playerPosition.y + CONFIG.PLAYER_EYE_HEIGHT,
+    playerPosition.z,
+  );
+  camera.rotation.set(state.pitch, state.yaw, 0);
+}
+
+function tryJump() {
+  if (state.isOnGround && !state.isGameOver) {
+    state.verticalSpeed = CONFIG.JUMP_POWER;
+    state.isOnGround = false;
+  }
+}
+
+// ===== 8. 블록 상호작용과 파티클 =====
+function getTargetBlock() {
+  raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+  const targets = [];
+  for (const chunkGroup of chunkMap.values()) {
+    chunkGroup.traverse((child) => {
+      if (child.isInstancedMesh) {
+        targets.push(child);
+      }
+    });
+  }
+
+  const intersections = raycaster.intersectObjects(targets, false);
+  if (intersections.length === 0) {
+    return null;
+  }
+  const intersection = intersections[0];
+  const blockKey = intersection.object.userData.blockKeys[intersection.instanceId];
+  const parts = blockKey.split(",");
+  return {
+    blockKey: blockKey,
+    position: new THREE.Vector3(
+      Number(parts[0]),
+      Number(parts[1]),
+      Number(parts[2]),
+    ),
+    normal: intersection.face.normal.clone(),
+  };
+}
+
+function breakTargetBlock() {
+  const target = getTargetBlock();
+  if (!target) {
+    return;
+  }
+  const blockType = getBlockTypeAt(
+    target.position.x,
+    target.position.y,
+    target.position.z,
+  );
+  if (!blockType) {
+    return;
+  }
+
+  changedBlockMap.set(target.blockKey, null);
+  rebuildChunkAt(target.position.x, target.position.z);
+  rebuildNeighborChunks(target.position.x, target.position.z);
+  createParticles(target.position, blockType);
+  saveChangedBlocks();
+}
+
+function placeTargetBlock() {
+  const target = getTargetBlock();
+  if (!target) {
+    return;
+  }
+
+  const placeX = target.position.x + Math.round(target.normal.x);
+  const placeY = target.position.y + Math.round(target.normal.y);
+  const placeZ = target.position.z + Math.round(target.normal.z);
+  if (getBlockTypeAt(placeX, placeY, placeZ) !== null) {
+    return;
+  }
+
+  const placePosition = new THREE.Vector3(placeX, placeY, placeZ);
+  const playerFeet = playerPosition.clone();
+  const playerTop = playerPosition.y + CONFIG.PLAYER_HEIGHT;
+  const isInsidePlayer =
+    placePosition.x + 1 > playerFeet.x - CONFIG.PLAYER_RADIUS &&
+    placePosition.x < playerFeet.x + CONFIG.PLAYER_RADIUS &&
+    placePosition.z + 1 > playerFeet.z - CONFIG.PLAYER_RADIUS &&
+    placePosition.z < playerFeet.z + CONFIG.PLAYER_RADIUS &&
+    placePosition.y + 1 > playerFeet.y &&
+    placePosition.y < playerTop;
+  if (isInsidePlayer) {
+    return;
+  }
+
+  const blockKey = getBlockKey(placeX, placeY, placeZ);
+  changedBlockMap.set(blockKey, state.selectedBlockType);
+  rebuildChunkAt(placeX, placeZ);
+  rebuildNeighborChunks(placeX, placeZ);
+  saveChangedBlocks();
+}
+
+function createParticles(position, blockType) {
+  const material = new THREE.MeshLambertMaterial({
+    map: blockType === "stone"
+      ? textureMap.stone
+      : blockType === "wood"
+        ? textureMap.wood
+        : blockType === "brick"
+          ? textureMap.brick
+          : blockType === "snow"
+            ? textureMap.snow
+            : textureMap.dirt,
+  });
+
+  for (let index = 0; index < 10; index += 1) {
+    const particle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.12, 0.12, 0.12),
+      material,
+    );
+    particle.position.set(
+      position.x + 0.5,
+      position.y + 0.5,
+      position.z + 0.5,
+    );
+    particle.userData.velocity = new THREE.Vector3(
+      (Math.random() - 0.5) * 3,
+      2 + Math.random() * 2,
+      (Math.random() - 0.5) * 3,
+    );
+    particle.userData.lifeSeconds = 1;
+    scene.add(particle);
+    particleList.push(particle);
+  }
+}
+
+function updateParticles(dt) {
+  for (let index = particleList.length - 1; index >= 0; index -= 1) {
+    const particle = particleList[index];
+    particle.userData.lifeSeconds -= dt;
+    particle.userData.velocity.y -= CONFIG.GRAVITY * 0.35 * dt;
+    particle.position.addScaledVector(particle.userData.velocity, dt);
+    if (particle.userData.lifeSeconds <= 0) {
+      scene.remove(particle);
+      particle.geometry.dispose();
+      particleList.splice(index, 1);
+    }
+  }
+}
+
+// ===== 9. 좀비 =====
+function createZombie(x, z) {
+  const group = new THREE.Group();
+  const green = new THREE.MeshLambertMaterial({ color: 0x668b53 });
+  const darkGreen = new THREE.MeshLambertMaterial({ color: 0x4d6b40 });
+  const shirt = new THREE.MeshLambertMaterial({ color: 0x4b715e });
+  const pants = new THREE.MeshLambertMaterial({ color: 0x3d4f65 });
+
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.55, 0.55), green);
+  head.position.y = 1.55;
+  group.add(head);
+
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.85, 0.35), shirt);
+  body.position.y = 0.9;
+  group.add(body);
+
+  const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.8, 0.18), green);
+  leftArm.position.set(-0.48, 0.95, 0);
+  leftArm.rotation.x = -0.8;
+  group.add(leftArm);
+
+  const rightArm = leftArm.clone();
+  rightArm.material = darkGreen;
+  rightArm.position.x = 0.48;
+  group.add(rightArm);
+
+  const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.48, 0.24), pants);
+  leftLeg.position.set(-0.18, 0.24, 0);
+  group.add(leftLeg);
+
+  const rightLeg = leftLeg.clone();
+  rightLeg.position.x = 0.18;
+  group.add(rightLeg);
+
+  group.position.set(x + 0.5, getTerrainHeight(x, z) + 1, z + 0.5);
+  group.userData.verticalSpeed = 0;
+  group.userData.isOnGround = false;
+  group.userData.health = CONFIG.ZOMBIE_MAX_HEALTH;
+  group.userData.isDead = false;
+  scene.add(group);
+  zombieList.push(group);
+}
+
+function canZombieOccupy(position) {
+  const radius = 0.28;
+  const minX = position.x - radius;
+  const maxX = position.x + radius;
+  const minZ = position.z - radius;
+  const maxZ = position.z + radius;
+  const minY = position.y;
+  const maxY = position.y + 1.8;
+
+  for (let x = Math.floor(minX); x <= Math.floor(maxX); x += 1) {
+    for (let z = Math.floor(minZ); z <= Math.floor(maxZ); z += 1) {
+      for (let y = Math.floor(minY); y <= Math.floor(maxY); y += 1) {
+        if (isBlockSolidAt(x, y, z)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function spawnZombies() {
+  for (let index = 0; index < CONFIG.ZOMBIE_COUNT; index += 1) {
+    const angle = (index / CONFIG.ZOMBIE_COUNT) * Math.PI * 2;
+    const distance = 8 + Math.random() * 8;
+    const x = Math.floor(playerPosition.x + Math.cos(angle) * distance);
+    const z = Math.floor(playerPosition.z + Math.sin(angle) * distance);
+    createZombie(x, z);
+  }
+}
+
+function updateZombies(dt) {
+  if (state.isGameOver) {
+    return;
+  }
+
+  for (const zombie of zombieList) {
+    if (zombie.userData.isDead) {
+      continue;
+    }
+    const toPlayer = new THREE.Vector3(
+      playerPosition.x - zombie.position.x,
+      0,
+      playerPosition.z - zombie.position.z,
+    );
+    const distance = toPlayer.length();
+    if (distance > 0.01) {
+      toPlayer.normalize();
+      const nextPosition = zombie.position.clone();
+      nextPosition.x += toPlayer.x * CONFIG.ZOMBIE_SPEED * dt;
+      if (canZombieOccupy(nextPosition)) {
+        zombie.position.x = nextPosition.x;
+      }
+      nextPosition.copy(zombie.position);
+      nextPosition.z += toPlayer.z * CONFIG.ZOMBIE_SPEED * dt;
+      if (canZombieOccupy(nextPosition)) {
+        zombie.position.z = nextPosition.z;
+      }
+      zombie.rotation.y = Math.atan2(toPlayer.x, toPlayer.z);
+    }
+
+    zombie.userData.verticalSpeed -= CONFIG.GRAVITY * dt;
+    const nextY = zombie.position.clone();
+    nextY.y += zombie.userData.verticalSpeed * dt;
+    if (canZombieOccupy(nextY)) {
+      zombie.position.y = nextY.y;
+      zombie.userData.isOnGround = false;
+    } else {
+      if (zombie.userData.verticalSpeed < 0) {
+        zombie.userData.isOnGround = true;
+      }
+      zombie.userData.verticalSpeed = 0;
+    }
+
+    if (distance < CONFIG.ZOMBIE_HIT_DISTANCE && state.invincibleSeconds <= 0) {
+      applyZombieDamage();
+    }
+  }
+}
+
+function getExperienceForNextLevel() {
+  return 100 + (state.level - 1) * 50;
+}
+
+function gainExperience(amount) {
+  state.experience += amount;
+
+  let experienceNeeded = getExperienceForNextLevel();
+  while (state.experience >= experienceNeeded) {
+    state.experience -= experienceNeeded;
+    state.level += 1;
+    state.health = CONFIG.PLAYER_MAX_HEALTH;
+    updateHealthBar();
+    showMessage("레벨 업! Lv. " + state.level);
+    experienceNeeded = getExperienceForNextLevel();
+  }
+  updateRpgStatus();
+  saveRpgProgress();
+}
+
+function updateRpgStatus() {
+  const experienceNeeded = getExperienceForNextLevel();
+  const percentage = (state.experience / experienceNeeded) * 100;
+  playerLevelElement.textContent = "Lv. " + state.level;
+  playerGoldElement.textContent = "골드 " + state.gold;
+  xpBarFill.style.width = percentage + "%";
+  xpText.textContent = "EXP " + state.experience + " / " + experienceNeeded;
+  questProgressElement.textContent =
+    state.isQuestComplete
+      ? "완료 - 성채의 그림자"
+      : "좀비 처치 " + state.questKillCount + " / " + CONFIG.QUEST_ZOMBIE_GOAL;
+}
+
+function defeatZombie(zombie) {
+  if (zombie.userData.isDead) {
+    return;
+  }
+  zombie.userData.isDead = true;
+  scene.remove(zombie);
+
+  const zombieIndex = zombieList.indexOf(zombie);
+  if (zombieIndex !== -1) {
+    zombieList.splice(zombieIndex, 1);
+  }
+
+  state.gold += CONFIG.GOLD_PER_ZOMBIE;
+  if (!state.isQuestComplete) {
+    state.questKillCount += 1;
+    if (state.questKillCount >= CONFIG.QUEST_ZOMBIE_GOAL) {
+      state.isQuestComplete = true;
+      state.gold += 40;
+      showMessage("퀘스트 완료! 골드 보상 40");
+    } else {
+      showMessage("좀비 처치! +" + CONFIG.GOLD_PER_ZOMBIE + " 골드");
+    }
+  }
+
+  gainExperience(CONFIG.XP_PER_ZOMBIE);
+
+  window.setTimeout(() => {
+    if (!state.isGameOver) {
+      const angle = Math.random() * Math.PI * 2;
+      const distance = 10 + Math.random() * 8;
+      const x = Math.floor(playerPosition.x + Math.cos(angle) * distance);
+      const z = Math.floor(playerPosition.z + Math.sin(angle) * distance);
+      createZombie(x, z);
+    }
+  }, 4000);
+}
+
+function attackNearestZombie() {
+  if (!state.isStarted || state.isGameOver) {
+    return;
+  }
+
+  let targetZombie = null;
+  let nearestDistance = CONFIG.MELEE_DISTANCE;
+  for (const zombie of zombieList) {
+    if (zombie.userData.isDead) {
+      continue;
+    }
+    const distance = zombie.position.distanceTo(playerPosition);
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      targetZombie = zombie;
+    }
+  }
+
+  if (!targetZombie) {
+    showMessage("공격 범위에 적이 없습니다.");
+    return;
+  }
+
+  targetZombie.userData.health -= CONFIG.MELEE_DAMAGE;
+  if (targetZombie.userData.health <= 0) {
+    defeatZombie(targetZombie);
+  } else {
+    showMessage("좀비 체력 " + targetZombie.userData.health);
+  }
+}
+
+function applyZombieDamage() {
+  state.health = Math.max(0, state.health - CONFIG.ZOMBIE_DAMAGE);
+  state.invincibleSeconds = CONFIG.INVINCIBLE_SECONDS;
+  updateHealthBar();
+  if (state.health <= 0) {
+    endGame();
+  }
+}
+
+function updateHealthBar() {
+  const percentage = (state.health / CONFIG.PLAYER_MAX_HEALTH) * 100;
+  healthBarFill.style.width = percentage + "%";
+}
+
+function endGame() {
+  state.isGameOver = true;
+  document.exitPointerLock();
+  gameOverScreen.classList.remove("is-hidden");
+}
+
+function restartGame() {
+  state.health = CONFIG.PLAYER_MAX_HEALTH;
+  state.isGameOver = false;
+  state.invincibleSeconds = 0;
+  updateHealthBar();
+  gameOverScreen.classList.add("is-hidden");
+
+  for (const zombie of zombieList) {
+    scene.remove(zombie);
+  }
+  zombieList.length = 0;
+  resetPlayer();
+  spawnZombies();
+  renderer.domElement.requestPointerLock();
+}
+
+// ===== 10. 입력과 화면 =====
+function selectInventorySlot(slotIndex) {
+  if (slotIndex < 1 || slotIndex > INVENTORY_TYPES.length) {
+    return;
+  }
+  state.selectedBlockType = INVENTORY_TYPES[slotIndex - 1];
+  inventorySlots.forEach((slot, index) => {
+    slot.classList.toggle("is-selected", index === slotIndex - 1);
+  });
+}
+
+function showMessage(text) {
+  messageElement.textContent = text;
+  messageElement.classList.add("is-visible");
+  window.setTimeout(() => {
+    messageElement.classList.remove("is-visible");
+  }, 1600);
+}
+
+startButton.addEventListener("click", () => {
+  state.isStarted = true;
+  startButton.style.display = "none";
+  renderer.domElement.requestPointerLock();
+});
+
+document.addEventListener("pointerlockchange", () => {
+  if (document.pointerLockElement !== renderer.domElement && !state.isGameOver) {
+    startButton.textContent = "계속 플레이";
+    startButton.style.display = "block";
+  } else if (document.pointerLockElement === renderer.domElement) {
+    startButton.style.display = "none";
+  }
+});
+
+renderer.domElement.addEventListener("contextmenu", (event) => {
+  event.preventDefault();
+});
+
+renderer.domElement.addEventListener("mousedown", (event) => {
+  if (!state.isStarted || document.pointerLockElement !== renderer.domElement) {
+    return;
+  }
+  if (event.button === 0) {
+    breakTargetBlock();
+  }
+  if (event.button === 2) {
+    placeTargetBlock();
+  }
+});
+
+document.addEventListener("mousemove", (event) => {
+  if (document.pointerLockElement !== renderer.domElement || state.isGameOver) {
+    return;
+  }
+  const lookSensitivity = 0.0022;
+  state.yaw -= event.movementX * lookSensitivity;
+  state.pitch -= event.movementY * lookSensitivity;
+  state.pitch = Math.max(-Math.PI / 2 + 0.05, Math.min(Math.PI / 2 - 0.05, state.pitch));
+});
+
+document.addEventListener("keydown", (event) => {
+  state.keys[event.code] = true;
+  if (event.code === "Space") {
+    event.preventDefault();
+    tryJump();
+  }
+  if (/^Digit[1-4]$/.test(event.code)) {
+    const slotIndex = Number(event.code.slice(-1));
+    selectInventorySlot(slotIndex);
+  }
+  if (event.code === "KeyF") {
+    attackNearestZombie();
+  }
+  if (event.code === "KeyR") {
+    resetWorld();
+  }
+  if (event.code === "Enter" && state.isGameOver) {
+    restartGame();
+  }
+});
+
+document.addEventListener("keyup", (event) => {
+  state.keys[event.code] = false;
+});
+
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+window.addEventListener("beforeunload", saveChangedBlocks);
+window.addEventListener("beforeunload", saveRpgProgress);
+
+// ===== 11. 메인 루프 =====
+function updateGame(dt) {
+  updatePlayer(dt);
+  updateZombies(dt);
+  updateParticles(dt);
+  updateChunks();
+
+  if (state.invincibleSeconds > 0) {
+    state.invincibleSeconds -= dt;
+  }
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  updateGame(dt);
+  renderer.render(scene, camera);
+}
+
+function initGame() {
+  loadChangedBlocks();
+  loadRpgProgress();
+  resetPlayer();
+  updateChunks();
+  spawnZombies();
+  updateHealthBar();
+  updateRpgStatus();
+  animate();
+}
+
+initGame();

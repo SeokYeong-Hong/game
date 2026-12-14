@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Voxel Frontier</title>
+    <link rel="stylesheet" href="../css/style.css" />
+  </head>
+  <body>
+    <div id="game-container"></div>
+
+    <button id="start-button" type="button">게임 시작</button>
+
+    <div id="crosshair" aria-hidden="true"></div>
+
+    <div id="health-bar" aria-label="체력">
+      <div id="health-bar-fill"></div>
+    </div>
+
+    <section id="rpg-status" aria-label="모험 상태">
+      <div class="rpg-row">
+        <strong id="player-level">Lv. 1</strong>
+        <span id="player-gold">골드 0</span>
+      </div>
+      <div id="xp-bar" aria-label="경험치">
+        <div id="xp-bar-fill"></div>
+      </div>
+      <span id="xp-text">EXP 0 / 100</span>
+    </section>
+
+    <aside id="quest-panel" aria-label="퀘스트">
+      <span class="quest-label">활성 퀘스트</span>
+      <strong>성채의 그림자</strong>
+      <span id="quest-progress">좀비 처치 0 / 5</span>
+      <span class="rpg-control">근접 공격: F</span>
+      <span class="rpg-control">세계 초기화: R</span>
+    </aside>
+
+    <div id="inventory-bar" aria-label="인벤토리">
+      <div class="inventory-slot is-selected" data-slot="1">
+        <span class="inventory-key">1</span>
+        <span class="inventory-color grass"></span>
+        <span class="inventory-name">잔디</span>
+      </div>
+      <div class="inventory-slot" data-slot="2">
+        <span class="inventory-key">2</span>
+        <span class="inventory-color wood"></span>
+        <span class="inventory-name">나무</span>
+      </div>
+      <div class="inventory-slot" data-slot="3">
+        <span class="inventory-key">3</span>
+        <span class="inventory-color stone"></span>
+        <span class="inventory-name">돌</span>
+      </div>
+      <div class="inventory-slot" data-slot="4">
+        <span class="inventory-key">4</span>
+        <span class="inventory-color brick"></span>
+        <span class="inventory-name">벽돌</span>
+      </div>
+    </div>
+
+    <div id="game-over" class="is-hidden">
+      <h1>GAME OVER</h1>
+      <p>새로 시작하려면 Enter를 누르세요.</p>
+    </div>
+
+    <div id="message" role="status"></div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="../js/main.js"></script>
+  </body>
+</html>
