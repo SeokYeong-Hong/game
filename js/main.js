@@ -22,9 +22,13 @@ const CONFIG = {
   PLAYER_MAX_HEALTH: 100,
   PLAYER_HEIGHT: 1.8,
   PLAYER_EYE_HEIGHT: 1.62,
+  CROUCH_HEIGHT: 1.25,
+  CROUCH_EYE_HEIGHT: 1.12,
+  CROUCH_SPEED: 2.2,
   PLAYER_RADIUS: 0.32,
-  MELEE_DISTANCE: 2,
+  MELEE_DISTANCE: 3,
   MELEE_DAMAGE: 34,
+  MELEE_COOLDOWN_SECONDS: 0.35,
   ZOMBIE_MAX_HEALTH: 68,
   QUEST_ZOMBIE_GOAL: 5,
   XP_PER_ZOMBIE: 30,
@@ -47,6 +51,7 @@ const playerGoldElement = document.getElementById("player-gold");
 const xpBarFill = document.getElementById("xp-bar-fill");
 const xpText = document.getElementById("xp-text");
 const questProgressElement = document.getElementById("quest-progress");
+const inventoryCountElements = document.querySelectorAll(".inventory-count");
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x7894a8);
@@ -90,6 +95,14 @@ const state = {
   gold: 0,
   questKillCount: 0,
   isQuestComplete: false,
+  isCrouching: false,
+  meleeCooldownSeconds: 0,
+  inventoryCounts: {
+    grass: 20,
+    wood: 8,
+    stone: 12,
+    brick: 8,
+  },
 };
 
 const playerPosition = new THREE.Vector3(0, 10, 0);
@@ -395,6 +408,14 @@ function loadRpgProgress() {
     state.gold = Math.max(0, Number(savedData.gold) || 0);
     state.questKillCount = Math.max(0, Number(savedData.questKillCount) || 0);
     state.isQuestComplete = Boolean(savedData.isQuestComplete);
+    if (savedData.inventoryCounts && typeof savedData.inventoryCounts === "object") {
+      for (const blockType of INVENTORY_TYPES) {
+        const savedCount = Number(savedData.inventoryCounts[blockType]);
+        if (Number.isFinite(savedCount) && savedCount >= 0) {
+          state.inventoryCounts[blockType] = savedCount;
+        }
+      }
+    }
   } catch (error) {
     console.warn("RPG 저장 데이터를 읽지 못해 새 모험을 시작합니다.", error);
   }
@@ -408,6 +429,7 @@ function saveRpgProgress() {
       gold: state.gold,
       questKillCount: state.questKillCount,
       isQuestComplete: state.isQuestComplete,
+      inventoryCounts: state.inventoryCounts,
     };
     localStorage.setItem(RPG_STORAGE_KEY, JSON.stringify(savedData));
   } catch (error) {
@@ -438,13 +460,21 @@ function isBlockSolidAt(x, y, z) {
   return getBlockTypeAt(Math.floor(x), Math.floor(y), Math.floor(z)) !== null;
 }
 
+function getPlayerHeight() {
+  return state.isCrouching ? CONFIG.CROUCH_HEIGHT : CONFIG.PLAYER_HEIGHT;
+}
+
+function getPlayerEyeHeight() {
+  return state.isCrouching ? CONFIG.CROUCH_EYE_HEIGHT : CONFIG.PLAYER_EYE_HEIGHT;
+}
+
 function canPlayerOccupy(feetPosition) {
   const minX = feetPosition.x - CONFIG.PLAYER_RADIUS;
   const maxX = feetPosition.x + CONFIG.PLAYER_RADIUS;
   const minZ = feetPosition.z - CONFIG.PLAYER_RADIUS;
   const maxZ = feetPosition.z + CONFIG.PLAYER_RADIUS;
   const minY = feetPosition.y;
-  const maxY = feetPosition.y + CONFIG.PLAYER_HEIGHT;
+  const maxY = feetPosition.y + getPlayerHeight();
 
   for (let x = Math.floor(minX); x <= Math.floor(maxX); x += 1) {
     for (let z = Math.floor(minZ); z <= Math.floor(maxZ); z += 1) {
@@ -483,11 +513,12 @@ function resetPlayer() {
   playerPosition.set(0.5, spawnHeight + 1.001, 0.5);
   state.verticalSpeed = 0;
   state.isOnGround = false;
+  state.isCrouching = false;
   state.yaw = 0;
   state.pitch = 0;
   camera.position.set(
     playerPosition.x,
-    playerPosition.y + CONFIG.PLAYER_EYE_HEIGHT,
+    playerPosition.y + getPlayerEyeHeight(),
     playerPosition.z,
   );
   camera.rotation.order = "YXZ";
@@ -524,48 +555,69 @@ function updatePlayer(dt) {
     movement.sub(rightDirection);
   }
   if (movement.lengthSq() > 0) {
-    movement.normalize().multiplyScalar(CONFIG.PLAYER_SPEED * dt);
+    const moveSpeed = state.isCrouching
+      ? CONFIG.CROUCH_SPEED
+      : CONFIG.PLAYER_SPEED;
+    movement.normalize().multiplyScalar(moveSpeed * dt);
   }
 
   const nextXPosition = playerPosition.clone();
   nextXPosition.x += movement.x;
-  if (canPlayerOccupy(nextXPosition)) {
+  const canMoveX = canPlayerOccupy(nextXPosition);
+  const hasSneakSupportX =
+    !state.isCrouching ||
+    !state.isOnGround ||
+    getPlayerGroundHeight(nextXPosition) !== -Infinity;
+  if (canMoveX && hasSneakSupportX) {
     playerPosition.x = nextXPosition.x;
   }
 
   const nextZPosition = playerPosition.clone();
   nextZPosition.z += movement.z;
-  if (canPlayerOccupy(nextZPosition)) {
+  const canMoveZ = canPlayerOccupy(nextZPosition);
+  const hasSneakSupportZ =
+    !state.isCrouching ||
+    !state.isOnGround ||
+    getPlayerGroundHeight(nextZPosition) !== -Infinity;
+  if (canMoveZ && hasSneakSupportZ) {
     playerPosition.z = nextZPosition.z;
   }
 
   state.verticalSpeed -= CONFIG.GRAVITY * dt;
-  const nextYPosition = playerPosition.clone();
-  nextYPosition.y += state.verticalSpeed * dt;
-  if (canPlayerOccupy(nextYPosition)) {
-    playerPosition.y = nextYPosition.y;
-    state.isOnGround = false;
-  } else {
-    if (state.verticalSpeed < 0) {
-      state.isOnGround = true;
-      const groundHeight = getPlayerGroundHeight(playerPosition);
-      if (groundHeight !== -Infinity) {
-        playerPosition.y = groundHeight + 0.001;
+  const verticalMove = state.verticalSpeed * dt;
+  const verticalStepCount = Math.max(1, Math.ceil(Math.abs(verticalMove) / 0.08));
+  const verticalStep = verticalMove / verticalStepCount;
+
+  for (let step = 0; step < verticalStepCount; step += 1) {
+    const nextYPosition = playerPosition.clone();
+    nextYPosition.y += verticalStep;
+    if (canPlayerOccupy(nextYPosition)) {
+      playerPosition.y = nextYPosition.y;
+      state.isOnGround = false;
+    } else {
+      if (state.verticalSpeed < 0) {
+        state.isOnGround = true;
+        const groundHeight = getPlayerGroundHeight(playerPosition);
+        if (groundHeight !== -Infinity) {
+          playerPosition.y = groundHeight + 0.001;
+        }
       }
+      state.verticalSpeed = 0;
+      break;
     }
-    state.verticalSpeed = 0;
   }
 
   camera.position.set(
     playerPosition.x,
-    playerPosition.y + CONFIG.PLAYER_EYE_HEIGHT,
+    playerPosition.y + getPlayerEyeHeight(),
     playerPosition.z,
   );
-  camera.rotation.set(state.pitch, state.yaw, 0);
+  camera.rotation.order = "YXZ";
+  camera.rotation.set(state.pitch, state.yaw, state.isCrouching ? 0.025 : 0);
 }
 
 function tryJump() {
-  if (state.isOnGround && !state.isGameOver) {
+  if (state.isOnGround && !state.isCrouching && !state.isGameOver) {
     state.verticalSpeed = CONFIG.JUMP_POWER;
     state.isOnGround = false;
   }
@@ -601,6 +653,34 @@ function getTargetBlock() {
   };
 }
 
+function getInventoryTypeFromBlock(blockType) {
+  if (blockType === "grass" || blockType === "dirt" || blockType === "snow") {
+    return "grass";
+  }
+  if (blockType === "wood") {
+    return "wood";
+  }
+  if (blockType === "brick") {
+    return "brick";
+  }
+  return "stone";
+}
+
+function updateInventoryDisplay() {
+  inventoryCountElements.forEach((countElement) => {
+    const slotIndex = Number(countElement.dataset.countSlot);
+    const blockType = INVENTORY_TYPES[slotIndex - 1];
+    countElement.textContent = state.inventoryCounts[blockType];
+  });
+}
+
+function addInventoryBlock(blockType) {
+  const inventoryType = getInventoryTypeFromBlock(blockType);
+  state.inventoryCounts[inventoryType] += 1;
+  updateInventoryDisplay();
+  saveRpgProgress();
+}
+
 function breakTargetBlock() {
   const target = getTargetBlock();
   if (!target) {
@@ -619,12 +699,17 @@ function breakTargetBlock() {
   rebuildChunkAt(target.position.x, target.position.z);
   rebuildNeighborChunks(target.position.x, target.position.z);
   createParticles(target.position, blockType);
+  addInventoryBlock(blockType);
   saveChangedBlocks();
 }
 
 function placeTargetBlock() {
   const target = getTargetBlock();
   if (!target) {
+    return;
+  }
+  if (state.inventoryCounts[state.selectedBlockType] <= 0) {
+    showMessage("선택한 블록이 없습니다.");
     return;
   }
 
@@ -637,7 +722,7 @@ function placeTargetBlock() {
 
   const placePosition = new THREE.Vector3(placeX, placeY, placeZ);
   const playerFeet = playerPosition.clone();
-  const playerTop = playerPosition.y + CONFIG.PLAYER_HEIGHT;
+  const playerTop = playerPosition.y + getPlayerHeight();
   const isInsidePlayer =
     placePosition.x + 1 > playerFeet.x - CONFIG.PLAYER_RADIUS &&
     placePosition.x < playerFeet.x + CONFIG.PLAYER_RADIUS &&
@@ -651,6 +736,9 @@ function placeTargetBlock() {
 
   const blockKey = getBlockKey(placeX, placeY, placeZ);
   changedBlockMap.set(blockKey, state.selectedBlockType);
+  state.inventoryCounts[state.selectedBlockType] -= 1;
+  updateInventoryDisplay();
+  saveRpgProgress();
   rebuildChunkAt(placeX, placeZ);
   rebuildNeighborChunks(placeX, placeZ);
   saveChangedBlocks();
@@ -901,6 +989,9 @@ function attackNearestZombie() {
   if (!state.isStarted || state.isGameOver) {
     return;
   }
+  if (state.meleeCooldownSeconds > 0) {
+    return;
+  }
 
   let targetZombie = null;
   let nearestDistance = CONFIG.MELEE_DISTANCE;
@@ -920,6 +1011,42 @@ function attackNearestZombie() {
     return;
   }
 
+  state.meleeCooldownSeconds = CONFIG.MELEE_COOLDOWN_SECONDS;
+  targetZombie.userData.health -= CONFIG.MELEE_DAMAGE;
+  if (targetZombie.userData.health <= 0) {
+    defeatZombie(targetZombie);
+  } else {
+    showMessage("좀비 체력 " + targetZombie.userData.health);
+  }
+}
+
+function getTargetZombie() {
+  raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+  const intersections = raycaster.intersectObjects(zombieList, true);
+  if (intersections.length === 0) {
+    return null;
+  }
+
+  let hitObject = intersections[0].object;
+  while (hitObject.parent && !zombieList.includes(hitObject)) {
+    hitObject = hitObject.parent;
+  }
+  if (!zombieList.includes(hitObject)) {
+    return null;
+  }
+
+  const distance = hitObject.position.distanceTo(playerPosition);
+  if (distance > CONFIG.MELEE_DISTANCE) {
+    return null;
+  }
+  return hitObject;
+}
+
+function attackTargetZombie(targetZombie) {
+  if (!targetZombie || state.meleeCooldownSeconds > 0) {
+    return;
+  }
+  state.meleeCooldownSeconds = CONFIG.MELEE_COOLDOWN_SECONDS;
   targetZombie.userData.health -= CONFIG.MELEE_DAMAGE;
   if (targetZombie.userData.health <= 0) {
     defeatZombie(targetZombie);
@@ -1007,7 +1134,12 @@ renderer.domElement.addEventListener("mousedown", (event) => {
     return;
   }
   if (event.button === 0) {
-    breakTargetBlock();
+    const targetZombie = getTargetZombie();
+    if (targetZombie) {
+      attackTargetZombie(targetZombie);
+    } else {
+      breakTargetBlock();
+    }
   }
   if (event.button === 2) {
     placeTargetBlock();
@@ -1026,6 +1158,9 @@ document.addEventListener("mousemove", (event) => {
 
 document.addEventListener("keydown", (event) => {
   state.keys[event.code] = true;
+  if (event.code === "ShiftLeft" || event.code === "ShiftRight") {
+    state.isCrouching = true;
+  }
   if (event.code === "Space") {
     event.preventDefault();
     tryJump();
@@ -1047,6 +1182,11 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("keyup", (event) => {
   state.keys[event.code] = false;
+  if (event.code === "ShiftLeft" || event.code === "ShiftRight") {
+    if (!state.keys.ShiftLeft && !state.keys.ShiftRight) {
+      state.isCrouching = false;
+    }
+  }
 });
 
 window.addEventListener("resize", () => {
@@ -1068,6 +1208,9 @@ function updateGame(dt) {
   if (state.invincibleSeconds > 0) {
     state.invincibleSeconds -= dt;
   }
+  if (state.meleeCooldownSeconds > 0) {
+    state.meleeCooldownSeconds -= dt;
+  }
 }
 
 function animate() {
@@ -1085,6 +1228,7 @@ function initGame() {
   spawnZombies();
   updateHealthBar();
   updateRpgStatus();
+  updateInventoryDisplay();
   animate();
 }
 
