@@ -20,12 +20,12 @@ const CONFIG = {
   ZOMBIE_DAMAGE: 10,
   INVINCIBLE_SECONDS: 1,
   PLAYER_MAX_HEALTH: 100,
-  PLAYER_HEIGHT: 1.8,
-  PLAYER_EYE_HEIGHT: 1.62,
+  PLAYER_HEIGHT: 1.999,
+  PLAYER_EYE_HEIGHT: 1.8,
   CROUCH_HEIGHT: 0.9,
   CROUCH_EYE_HEIGHT: 0.78,
   CROUCH_SPEED: 2.2,
-  PLAYER_RADIUS: 0.3,
+  PLAYER_RADIUS: 0.49,
   COLLISION_EPSILON: 0.0001,
   MELEE_DISTANCE: 4.5,
   MELEE_DAMAGE: 34,
@@ -119,6 +119,7 @@ const state = {
   isOnGround: false,
   yaw: 0,
   pitch: 0,
+  aimNdc: new THREE.Vector2(0, 0),
   keys: {},
   level: 1,
   experience: 0,
@@ -747,9 +748,24 @@ function tryJump() {
 }
 
 // ===== 8. 블록 상호작용과 파티클 =====
-function getTargetBlock() {
+function getAimNdc(event) {
+  if (document.pointerLockElement === renderer.domElement) {
+    return new THREE.Vector2(0, 0);
+  }
+
+  if (event) {
+    const canvasBounds = renderer.domElement.getBoundingClientRect();
+    state.aimNdc.set(
+      ((event.clientX - canvasBounds.left) / canvasBounds.width) * 2 - 1,
+      -(((event.clientY - canvasBounds.top) / canvasBounds.height) * 2 - 1),
+    );
+  }
+  return state.aimNdc.clone();
+}
+
+function getTargetBlock(event) {
   camera.updateMatrixWorld(true);
-  raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+  raycaster.setFromCamera(getAimNdc(event), camera);
   const targets = [];
   for (const chunkGroup of chunkMap.values()) {
     chunkGroup.traverse((child) => {
@@ -833,8 +849,8 @@ function addInventoryBlock(blockType) {
   saveRpgProgress();
 }
 
-function breakTargetBlock() {
-  const target = getTargetBlock();
+function breakTargetBlock(event) {
+  const target = getTargetBlock(event);
   if (!target) {
     return;
   }
@@ -855,13 +871,13 @@ function breakTargetBlock() {
   saveChangedBlocks();
 }
 
-function placeTargetBlock() {
+function placeTargetBlock(event) {
   const selectedHotbarItem = state.hotbarItems[state.selectedHotbarSlot - 1];
   if (!INVENTORY_TYPES.includes(selectedHotbarItem) && selectedHotbarItem !== "snowBlock") {
     showMessage("이 칸에는 무기가 장착되어 블록을 설치할 수 없습니다.");
     return;
   }
-  const target = getTargetBlock();
+  const target = getTargetBlock(event);
   if (!target) {
     return;
   }
@@ -1210,10 +1226,11 @@ function updateZombieRespawns(dt) {
   }
 }
 
-function getTargetZombie() {
-  camera.updateMatrixWorld();
-  const attackDirection = camera.getWorldDirection(new THREE.Vector3());
-  const attackOrigin = camera.position;
+function getTargetZombie(event) {
+  camera.updateMatrixWorld(true);
+  raycaster.setFromCamera(getAimNdc(event), camera);
+  const attackDirection = raycaster.ray.direction;
+  const attackOrigin = raycaster.ray.origin;
   let targetZombie = null;
   let nearestHitDistance = CONFIG.MELEE_DISTANCE;
 
@@ -1605,20 +1622,20 @@ renderer.domElement.addEventListener("mousedown", (event) => {
   }
   if (event.button === 0) {
     state.mouseButtons.left = true;
-    const targetZombie = getTargetZombie();
+    const targetZombie = getTargetZombie(event);
     if (targetZombie) {
       attackTargetZombie(targetZombie);
     } else {
       const selectedItem = state.hotbarItems[state.selectedHotbarSlot - 1];
       if (INVENTORY_TYPES.includes(selectedItem) || selectedItem === "snowBlock") {
-        breakTargetBlock();
+        breakTargetBlock(event);
       }
     }
     state.mouseActionCooldownSeconds = CONFIG.MOUSE_ACTION_INTERVAL_SECONDS;
   }
   if (event.button === 2) {
     state.mouseButtons.right = true;
-    placeTargetBlock();
+    placeTargetBlock(event);
     state.mouseActionCooldownSeconds = CONFIG.MOUSE_ACTION_INTERVAL_SECONDS;
   }
 });
@@ -1641,6 +1658,7 @@ document.addEventListener("mousemove", (event) => {
     return;
   }
   const lookSensitivity = 0.0022;
+  getAimNdc(event);
   state.yaw -= event.movementX * lookSensitivity;
   state.pitch -= event.movementY * lookSensitivity;
   state.pitch = Math.max(-Math.PI / 2 + 0.05, Math.min(Math.PI / 2 - 0.05, state.pitch));
@@ -1700,12 +1718,21 @@ window.addEventListener("resize", () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    state.keys = {};
+    state.mouseButtons.left = false;
+    state.mouseButtons.right = false;
+    state.isCrouching = false;
+  }
+});
+
 window.addEventListener("beforeunload", saveChangedBlocks);
 window.addEventListener("beforeunload", saveRpgProgress);
 
 // ===== 11. 메인 루프 =====
 function updateGame(dt) {
-  if (!state.isStarted || state.isPaused || state.isGameOver) {
+  if (!state.isStarted || state.isPaused || state.isGameOver || document.hidden) {
     return;
   }
 
