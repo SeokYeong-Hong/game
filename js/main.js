@@ -10,10 +10,13 @@ const CONFIG = {
   CHUNK_SIZE: 16,
   RENDER_DISTANCE: 2,
   MAX_TERRAIN_HEIGHT: 15,
+  WATER_LEVEL: 5,
+  WORLD_OBJECT_HEIGHT: 7,
   GRAVITY: 20,
   JUMP_POWER: 8,
   PLAYER_SPEED: 5,
   REACH_DISTANCE: 5,
+  HOTBAR_SIZE: 9,
   ZOMBIE_COUNT: 5,
   ZOMBIE_SPEED: 1.25,
   ZOMBIE_HEIGHT: 1.8,
@@ -42,7 +45,7 @@ const CONFIG = {
 
 const STORAGE_KEY = "voxelFrontier:changedBlocks:v1";
 const RPG_STORAGE_KEY = "voxelFrontier:rpg:v1";
-const INVENTORY_TYPES = ["grass", "wood", "stone", "brick"];
+const INVENTORY_TYPES = ["grass", "wood", "stone", "brick", "sand"];
 const SHOP_ITEMS = [
   { id: "ironSword", name: "철검", price: 40, damage: 18, kind: "weapon" },
   { id: "steelSword", name: "강철검", price: 90, damage: 32, kind: "weapon" },
@@ -53,10 +56,22 @@ const ITEM_ICON_NAMES = {
   wood: "wood",
   stone: "stone",
   brick: "brick",
+  sand: "sand",
   snowBlock: "snow-block",
   ironSword: "iron-sword",
   steelSword: "steel-sword",
 };
+const DEFAULT_HOTBAR_ITEMS = [
+  "grass",
+  "wood",
+  "stone",
+  "brick",
+  null,
+  null,
+  null,
+  null,
+  null,
+];
 
 // ===== 2. 화면과 상태 =====
 const gameContainer = document.getElementById("game-container");
@@ -81,6 +96,7 @@ const shopButton = document.getElementById("shop-button");
 const inventoryButton = document.getElementById("inventory-button");
 const closeInventoryButton = document.getElementById("close-inventory-button");
 const closeShopButton = document.getElementById("close-shop-button");
+const musicToggleButton = document.getElementById("music-toggle");
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x7894a8);
@@ -133,7 +149,8 @@ const state = {
   meleeCooldownSeconds: 0,
   mouseActionCooldownSeconds: 0,
   mouseButtons: { left: false, right: false },
-  hotbarItems: ["grass", "wood", "stone", "brick"],
+  hotbarItems: [...DEFAULT_HOTBAR_ITEMS],
+  musicEnabled: true,
   ownedItems: {
     ironSword: false,
     steelSword: false,
@@ -144,34 +161,138 @@ const state = {
     wood: 8,
     stone: 12,
     brick: 8,
+    sand: 0,
     snowBlock: 0,
   },
   zombieRespawnTimers: [],
 };
 
 let audioContext = null;
+let backgroundMusicGain = null;
+let backgroundMusicTimer = null;
+let backgroundMusicStep = 0;
+
+function getAudioContext() {
+  if (!audioContext) {
+    const AudioContextConstructor =
+      window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextConstructor) {
+      throw new Error("이 브라우저는 Web Audio를 지원하지 않습니다.");
+    }
+    audioContext = new AudioContextConstructor();
+  }
+  return audioContext;
+}
 
 function playGameSound(frequency, durationSeconds, volume) {
   try {
-    if (!audioContext) {
-      audioContext = new (window.AudioContext || window.webkitAudioContext)();
-    }
-    const oscillator = audioContext.createOscillator();
-    const gain = audioContext.createGain();
+    const context = getAudioContext();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
     oscillator.type = "square";
     oscillator.frequency.value = frequency;
-    gain.gain.setValueAtTime(volume, audioContext.currentTime);
+    gain.gain.setValueAtTime(volume, context.currentTime);
     gain.gain.exponentialRampToValueAtTime(
       0.001,
-      audioContext.currentTime + durationSeconds,
+      context.currentTime + durationSeconds,
     );
     oscillator.connect(gain);
-    gain.connect(audioContext.destination);
+    gain.connect(context.destination);
     oscillator.start();
-    oscillator.stop(audioContext.currentTime + durationSeconds);
+    oscillator.stop(context.currentTime + durationSeconds);
   } catch (error) {
     console.warn("게임 사운드를 재생하지 못했습니다.", error);
   }
+}
+
+function playMusicNote(frequency, durationSeconds, volume, waveform) {
+  const context = getAudioContext();
+  const oscillator = context.createOscillator();
+  const noteGain = context.createGain();
+  const now = context.currentTime;
+
+  oscillator.type = waveform;
+  oscillator.frequency.value = frequency;
+  noteGain.gain.setValueAtTime(0.0001, now);
+  noteGain.gain.linearRampToValueAtTime(volume, now + 0.04);
+  noteGain.gain.exponentialRampToValueAtTime(
+    0.0001,
+    now + durationSeconds,
+  );
+  oscillator.connect(noteGain);
+  noteGain.connect(backgroundMusicGain);
+  oscillator.start(now);
+  oscillator.stop(now + durationSeconds);
+}
+
+function scheduleBackgroundMusic() {
+  backgroundMusicTimer = null;
+  if (!state.musicEnabled || !state.isStarted || state.isPaused || state.isGameOver) {
+    pauseBackgroundMusic();
+    return;
+  }
+
+  const melody = [
+    261.63, 329.63, 392, 329.63, 293.66, 349.23, 440, 349.23,
+    261.63, 329.63, 392, 523.25, 440, 392, 329.63, 293.66,
+  ];
+  const step = backgroundMusicStep % melody.length;
+  playMusicNote(melody[step], 0.42, 0.16, "sine");
+  if (step % 4 === 0) {
+    const bassNotes = [130.81, 146.83, 164.81, 146.83];
+    playMusicNote(bassNotes[Math.floor(step / 4)], 0.9, 0.12, "triangle");
+  }
+  backgroundMusicStep += 1;
+  backgroundMusicTimer = window.setTimeout(scheduleBackgroundMusic, 360);
+}
+
+async function startBackgroundMusic() {
+  if (!state.musicEnabled || !state.isStarted || state.isPaused) {
+    return;
+  }
+
+  try {
+    const context = getAudioContext();
+    if (context.state === "suspended") {
+      await context.resume();
+    }
+  } catch (error) {
+    console.warn("배경 음악을 시작하지 못했습니다.", error);
+    return;
+  }
+
+  if (!state.musicEnabled || !state.isStarted || state.isPaused || state.isGameOver) {
+    return;
+  }
+  if (backgroundMusicTimer !== null) {
+    return;
+  }
+  backgroundMusicGain = audioContext.createGain();
+  backgroundMusicGain.gain.setValueAtTime(0.32, audioContext.currentTime);
+  backgroundMusicGain.connect(audioContext.destination);
+  scheduleBackgroundMusic();
+}
+
+function pauseBackgroundMusic() {
+  if (backgroundMusicTimer !== null) {
+    window.clearTimeout(backgroundMusicTimer);
+    backgroundMusicTimer = null;
+  }
+  if (backgroundMusicGain && audioContext) {
+    const fadingGain = backgroundMusicGain;
+    backgroundMusicGain.gain.setTargetAtTime(
+      0.0001,
+      audioContext.currentTime,
+      0.06,
+    );
+    backgroundMusicGain = null;
+    window.setTimeout(() => fadingGain.disconnect(), 500);
+  }
+}
+
+function updateMusicToggle() {
+  musicToggleButton.textContent = state.musicEnabled ? "BGM 끄기" : "BGM 켜기";
+  musicToggleButton.setAttribute("aria-pressed", String(state.musicEnabled));
 }
 
 function showDamageEffect() {
@@ -223,6 +344,11 @@ const textureMap = {
   stone: createPixelTexture({ base: "#85898a", dark: "#686b6c", light: "#a4a7a7" }),
   wood: createPixelTexture({ base: "#9a6a3a", dark: "#74502d", light: "#b78450" }),
   brick: createPixelTexture({ base: "#a95d45", dark: "#7d4033", light: "#c87a62" }),
+  sand: createPixelTexture({ base: "#d8c17a", dark: "#b9a15d", light: "#eddb9b" }),
+  leaves: createPixelTexture({ base: "#477f3d", dark: "#315c30", light: "#68a84e" }),
+  snowLeaves: createPixelTexture({ base: "#b9d8db", dark: "#87b5bd", light: "#e5f4ef" }),
+  cactus: createPixelTexture({ base: "#43834a", dark: "#2c603a", light: "#69a85b" }),
+  water: createPixelTexture({ base: "#357fa6", dark: "#266589", light: "#63b0d1" }),
   snow: createPixelTexture({ base: "#edf5f4", dark: "#cbdada", light: "#ffffff" }),
 };
 
@@ -238,6 +364,36 @@ function createBlockMaterials(blockType) {
   if (blockType === "wood") {
     const wood = new THREE.MeshLambertMaterial({ map: textureMap.wood });
     return [wood, wood, wood, wood, wood, wood];
+  }
+  if (blockType === "dirt") {
+    return [dirt, dirt, dirt, dirt, dirt, dirt];
+  }
+  if (blockType === "sand") {
+    const sand = new THREE.MeshLambertMaterial({ map: textureMap.sand });
+    return [sand, sand, sand, sand, sand, sand];
+  }
+  if (blockType === "log") {
+    const bark = new THREE.MeshLambertMaterial({ map: textureMap.wood });
+    const end = new THREE.MeshLambertMaterial({ map: textureMap.dirt });
+    return [bark, bark, end, end, bark, bark];
+  }
+  if (blockType === "leaves" || blockType === "snowLeaves") {
+    const texture = blockType === "leaves" ? textureMap.leaves : textureMap.snowLeaves;
+    const leaves = new THREE.MeshLambertMaterial({ map: texture });
+    return [leaves, leaves, leaves, leaves, leaves, leaves];
+  }
+  if (blockType === "cactus") {
+    const cactus = new THREE.MeshLambertMaterial({ map: textureMap.cactus });
+    return [cactus, cactus, cactus, cactus, cactus, cactus];
+  }
+  if (blockType === "water") {
+    const water = new THREE.MeshLambertMaterial({
+      map: textureMap.water,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    });
+    return [water, water, water, water, water, water];
   }
   if (blockType === "brick") {
     const brick = new THREE.MeshLambertMaterial({ map: textureMap.brick });
@@ -255,6 +411,12 @@ const blockMaterials = {
   dirt: createBlockMaterials("dirt"),
   stone: createBlockMaterials("stone"),
   wood: createBlockMaterials("wood"),
+  log: createBlockMaterials("log"),
+  leaves: createBlockMaterials("leaves"),
+  snowLeaves: createBlockMaterials("snowLeaves"),
+  cactus: createBlockMaterials("cactus"),
+  sand: createBlockMaterials("sand"),
+  water: createBlockMaterials("water"),
   brick: createBlockMaterials("brick"),
   snow: createBlockMaterials("snow"),
 };
@@ -274,12 +436,199 @@ function getChunkCoordinates(x, z) {
   return { chunkX: chunkX, chunkZ: chunkZ };
 }
 
+function getCoordinateNoise(x, z, seed) {
+  const value = Math.sin(x * 127.1 + z * 311.7 + seed * 74.7) * 43758.5453;
+  return value - Math.floor(value);
+}
+
+function getBiome(x, z) {
+  const climate = Math.sin((x + z) * 0.026) + Math.cos((z - x) * 0.023);
+  const moisture = Math.sin(x * 0.05) * Math.cos(z * 0.05);
+  if (climate < -0.25) {
+    return "snow";
+  }
+  if (climate > 0.1 && moisture < -0.25) {
+    return "desert";
+  }
+  if (climate > 0.65 && moisture > 0.18) {
+    return "mountain";
+  }
+  if (moisture > 0.12) {
+    return "forest";
+  }
+  return "plains";
+}
+
 function getTerrainHeight(x, z) {
   const largeWave = Math.sin(x * 0.09) * 3.2;
   const crossWave = Math.cos(z * 0.075) * 2.8;
   const detailWave = Math.sin((x + z) * 0.16) * 1.2;
-  const height = Math.floor(5 + largeWave + crossWave + detailWave);
+  const biomeHeight = {
+    snow: 2,
+    mountain: 4,
+    desert: -1,
+    forest: 1,
+    plains: 0,
+  }[getBiome(x, z)];
+  const height = Math.floor(5 + largeWave + crossWave + detailWave + biomeHeight);
   return Math.max(3, Math.min(CONFIG.MAX_TERRAIN_HEIGHT, height));
+}
+
+function getTreeAtCell(cellX, cellZ) {
+  const cellSize = 6;
+  const seed = cellX * 193 + cellZ * 389;
+  const treeX = cellX * cellSize +
+    Math.floor(getCoordinateNoise(cellX, cellZ, 1) * cellSize);
+  const treeZ = cellZ * cellSize +
+    Math.floor(getCoordinateNoise(cellX, cellZ, 2) * cellSize);
+  const biome = getBiome(treeX, treeZ);
+  const density = biome === "forest"
+    ? 0.72
+    : biome === "snow"
+      ? 0.38
+      : biome === "plains"
+        ? 0.15
+        : 0;
+  if (
+    getCoordinateNoise(seed, cellZ, 3) > density ||
+    (Math.abs(treeX) <= 5 && Math.abs(treeZ) <= 5)
+  ) {
+    return null;
+  }
+
+  const groundHeight = getTerrainHeight(treeX, treeZ);
+  if (groundHeight <= CONFIG.WATER_LEVEL - 2) {
+    return null;
+  }
+  return {
+    x: treeX,
+    z: treeZ,
+    base: groundHeight + 1,
+    trunkHeight: 3 + Math.floor(getCoordinateNoise(cellX, cellZ, 4) * 2),
+    leaves: biome === "snow" ? "snowLeaves" : "leaves",
+  };
+}
+
+function getCactusAtCell(cellX, cellZ) {
+  const cellSize = 7;
+  const cactusX = cellX * cellSize +
+    Math.floor(getCoordinateNoise(cellX, cellZ, 5) * cellSize);
+  const cactusZ = cellZ * cellSize +
+    Math.floor(getCoordinateNoise(cellX, cellZ, 6) * cellSize);
+  if (
+    getBiome(cactusX, cactusZ) !== "desert" ||
+    getCoordinateNoise(cellX, cellZ, 7) > 0.3 ||
+    (Math.abs(cactusX) <= 5 && Math.abs(cactusZ) <= 5)
+  ) {
+    return null;
+  }
+  return {
+    x: cactusX,
+    z: cactusZ,
+    base: getTerrainHeight(cactusX, cactusZ) + 1,
+    height: 2 + Math.floor(getCoordinateNoise(cellX, cellZ, 8) * 2),
+  };
+}
+
+function getBoulderAtCell(cellX, cellZ) {
+  const cellSize = 6;
+  const rockX = cellX * cellSize +
+    Math.floor(getCoordinateNoise(cellX, cellZ, 9) * cellSize);
+  const rockZ = cellZ * cellSize +
+    Math.floor(getCoordinateNoise(cellX, cellZ, 10) * cellSize);
+  const biome = getBiome(rockX, rockZ);
+  const density = biome === "mountain" ? 0.42 : biome === "plains" ? 0.08 : 0;
+  if (
+    getCoordinateNoise(cellX, cellZ, 11) > density ||
+    (Math.abs(rockX) <= 5 && Math.abs(rockZ) <= 5)
+  ) {
+    return null;
+  }
+  const groundHeight = getTerrainHeight(rockX, rockZ);
+  if (groundHeight <= CONFIG.WATER_LEVEL - 2) {
+    return null;
+  }
+  return {
+    x: rockX,
+    z: rockZ,
+    base: groundHeight + 1,
+  };
+}
+
+function getNaturalObjectBlockType(x, y, z) {
+  const treeCellX = Math.floor(x / 6);
+  const treeCellZ = Math.floor(z / 6);
+  for (let cellX = treeCellX - 1; cellX <= treeCellX + 1; cellX += 1) {
+    for (let cellZ = treeCellZ - 1; cellZ <= treeCellZ + 1; cellZ += 1) {
+      const tree = getTreeAtCell(cellX, cellZ);
+      if (!tree) {
+        continue;
+      }
+      if (
+        x === tree.x &&
+        z === tree.z &&
+        y >= tree.base &&
+        y < tree.base + tree.trunkHeight
+      ) {
+        return "log";
+      }
+      const canopyLayer = y - (tree.base + tree.trunkHeight - 1);
+      const canopyRadius = 2 - canopyLayer;
+      if (
+        canopyRadius >= 0 &&
+        canopyRadius <= 2 &&
+        Math.abs(x - tree.x) <= canopyRadius &&
+        Math.abs(z - tree.z) <= canopyRadius
+      ) {
+        return tree.leaves;
+      }
+    }
+  }
+
+  const cactusCellX = Math.floor(x / 7);
+  const cactusCellZ = Math.floor(z / 7);
+  for (let cellX = cactusCellX - 1; cellX <= cactusCellX + 1; cellX += 1) {
+    for (let cellZ = cactusCellZ - 1; cellZ <= cactusCellZ + 1; cellZ += 1) {
+      const cactus = getCactusAtCell(cellX, cellZ);
+      if (
+        cactus &&
+        x === cactus.x &&
+        z === cactus.z &&
+        y >= cactus.base &&
+        y < cactus.base + cactus.height
+      ) {
+        return "cactus";
+      }
+    }
+  }
+
+  const rockCellX = Math.floor(x / 6);
+  const rockCellZ = Math.floor(z / 6);
+  for (let cellX = rockCellX - 1; cellX <= rockCellX + 1; cellX += 1) {
+    for (let cellZ = rockCellZ - 1; cellZ <= rockCellZ + 1; cellZ += 1) {
+      const boulder = getBoulderAtCell(cellX, cellZ);
+      if (!boulder) {
+        continue;
+      }
+      const offsetX = Math.abs(x - boulder.x);
+      const offsetZ = Math.abs(z - boulder.z);
+      if (
+        y === boulder.base &&
+        offsetX <= 1 &&
+        offsetZ <= 1
+      ) {
+        return "stone";
+      }
+      if (
+        y === boulder.base + 1 &&
+        offsetX === 0 &&
+        offsetZ === 0
+      ) {
+        return "stone";
+      }
+    }
+  }
+  return null;
 }
 
 function getBlockTypeAt(x, y, z) {
@@ -288,17 +637,41 @@ function getBlockTypeAt(x, y, z) {
     return changedBlockMap.get(blockKey);
   }
 
+  const biome = getBiome(x, z);
   const terrainHeight = getTerrainHeight(x, z);
-  if (y > terrainHeight) {
-    return null;
+  if (y <= terrainHeight) {
+    if (y === terrainHeight) {
+      if (biome === "desert") {
+        return "sand";
+      }
+      if (biome === "snow" || (biome === "mountain" && terrainHeight >= 13)) {
+        return "snow";
+      }
+      if (biome === "mountain") {
+        return "stone";
+      }
+      return "grass";
+    }
+    if (biome === "desert") {
+      return y >= terrainHeight - 4 ? "sand" : "stone";
+    }
+    if (biome === "mountain") {
+      return "stone";
+    }
+    if (y >= terrainHeight - 3) {
+      return "dirt";
+    }
+    return "stone";
   }
-  if (y === terrainHeight) {
-    return terrainHeight >= 13 ? "snow" : "grass";
+
+  if (
+    biome !== "desert" &&
+    terrainHeight <= CONFIG.WATER_LEVEL - 2 &&
+    y <= CONFIG.WATER_LEVEL
+  ) {
+    return "water";
   }
-  if (y >= terrainHeight - 3) {
-    return "dirt";
-  }
-  return "stone";
+  return getNaturalObjectBlockType(x, y, z);
 }
 
 // ===== 5. 청크와 조합 인스턴스 =====
@@ -314,38 +687,54 @@ function createChunk(chunkX, chunkZ) {
   chunkGroup.name = "chunk-" + chunkKey;
   const minX = chunkX * CONFIG.CHUNK_SIZE;
   const minZ = chunkZ * CONFIG.CHUNK_SIZE;
+  const groupedBlockKeys = new Map(
+    Object.keys(blockMaterials).map((blockType) => [blockType, []]),
+  );
 
-  for (const blockType of Object.keys(blockMaterials)) {
-    const blockKeys = [];
-    for (let x = minX; x < minX + CONFIG.CHUNK_SIZE; x += 1) {
-      for (let z = minZ; z < minZ + CONFIG.CHUNK_SIZE; z += 1) {
-        const terrainHeight = getTerrainHeight(x, z);
-        for (let y = 0; y <= terrainHeight; y += 1) {
-          if (getBlockTypeAt(x, y, z) === blockType) {
-            blockKeys.push(getBlockKey(x, y, z));
-          }
+  for (let x = minX; x < minX + CONFIG.CHUNK_SIZE; x += 1) {
+    for (let z = minZ; z < minZ + CONFIG.CHUNK_SIZE; z += 1) {
+      const terrainHeight = getTerrainHeight(x, z);
+      const maxY = Math.max(
+        terrainHeight + CONFIG.WORLD_OBJECT_HEIGHT,
+        CONFIG.WATER_LEVEL,
+      );
+      for (let y = 0; y <= maxY; y += 1) {
+        const blockType = getBlockTypeAt(x, y, z);
+        const blockKeys = groupedBlockKeys.get(blockType);
+        if (blockKeys) {
+          blockKeys.push(getBlockKey(x, y, z));
         }
       }
     }
+  }
 
-    for (const [key, changedType] of changedBlockMap.entries()) {
-      if (changedType !== blockType) {
-        continue;
-      }
-      const parts = key.split(",");
-      const x = Number(parts[0]);
-      const y = Number(parts[1]);
-      const z = Number(parts[2]);
-      const isInChunk =
-        x >= minX &&
-        x < minX + CONFIG.CHUNK_SIZE &&
-        z >= minZ &&
-        z < minZ + CONFIG.CHUNK_SIZE;
-      if (isInChunk && !blockKeys.includes(key)) {
-        blockKeys.push(key);
-      }
+  for (const [key, changedType] of changedBlockMap.entries()) {
+    const blockKeys = groupedBlockKeys.get(changedType);
+    if (!blockKeys) {
+      continue;
     }
+    const parts = key.split(",");
+    const x = Number(parts[0]);
+    const y = Number(parts[1]);
+    const z = Number(parts[2]);
+    const isInChunk =
+      x >= minX &&
+      x < minX + CONFIG.CHUNK_SIZE &&
+      z >= minZ &&
+      z < minZ + CONFIG.CHUNK_SIZE;
+    if (!isInChunk) {
+      continue;
+    }
+    const scanHeight = Math.max(
+      getTerrainHeight(x, z) + CONFIG.WORLD_OBJECT_HEIGHT,
+      CONFIG.WATER_LEVEL,
+    );
+    if (y > scanHeight) {
+      blockKeys.push(key);
+    }
+  }
 
+  for (const [blockType, blockKeys] of groupedBlockKeys.entries()) {
     if (blockKeys.length === 0) {
       continue;
     }
@@ -497,8 +886,12 @@ function loadRpgProgress() {
         state.ownedItems[itemId] = Boolean(savedData.ownedItems[itemId]);
       }
     }
-    if (Array.isArray(savedData.hotbarItems) && savedData.hotbarItems.length === 4) {
-      state.hotbarItems = savedData.hotbarItems;
+    if (Array.isArray(savedData.hotbarItems)) {
+      state.hotbarItems = DEFAULT_HOTBAR_ITEMS.map((defaultItem, index) =>
+        index < savedData.hotbarItems.length
+          ? savedData.hotbarItems[index]
+          : defaultItem,
+      );
     }
   } catch (error) {
     console.warn("RPG 저장 데이터를 읽지 못해 새 모험을 시작합니다.", error);
@@ -543,7 +936,12 @@ function resetWorld() {
 
 // ===== 7. 플레이어와 충돌 =====
 function isBlockSolidAt(x, y, z) {
-  return getBlockTypeAt(Math.floor(x), Math.floor(y), Math.floor(z)) !== null;
+  const blockType = getBlockTypeAt(
+    Math.floor(x),
+    Math.floor(y),
+    Math.floor(z),
+  );
+  return blockType !== null && blockType !== "water";
 }
 
 function getPlayerHeight() {
@@ -801,8 +1199,23 @@ function getTargetBlock(event) {
 }
 
 function getInventoryTypeFromBlock(blockType) {
-  if (blockType === "grass" || blockType === "dirt" || blockType === "snow") {
+  if (
+    blockType === "grass" ||
+    blockType === "dirt" ||
+    blockType === "snow"
+  ) {
     return "grass";
+  }
+  if (
+    blockType === "leaves" ||
+    blockType === "snowLeaves" ||
+    blockType === "log" ||
+    blockType === "cactus"
+  ) {
+    return "wood";
+  }
+  if (blockType === "sand") {
+    return "sand";
   }
   if (blockType === "wood") {
     return "wood";
@@ -841,11 +1254,17 @@ function updateInventoryDisplay() {
       wood: "나무",
       stone: "돌",
       brick: "벽돌",
+      sand: "모래",
       snowBlock: "눈",
     };
-    nameElement.textContent = item ? item.name : blockNames[itemId];
-    colorElement.src = getItemIconPath(itemId);
-    colorElement.alt = item ? item.name : blockNames[itemId];
+    const itemName = item ? item.name : blockNames[itemId] || "빈 칸";
+    const isEmpty = !itemId;
+    slot.classList.toggle("is-empty", isEmpty);
+    nameElement.textContent = itemName;
+    colorElement.src = isEmpty
+      ? "../assets/icons/empty-slot.svg"
+      : getItemIconPath(itemId);
+    colorElement.alt = isEmpty ? "" : itemName;
   });
 }
 
@@ -874,7 +1293,9 @@ function breakTargetBlock(event) {
   rebuildChunkAt(target.position.x, target.position.z);
   rebuildNeighborChunks(target.position.x, target.position.z);
   createParticles(target.position, blockType);
-  addInventoryBlock(blockType);
+  if (blockType !== "water") {
+    addInventoryBlock(blockType);
+  }
   saveChangedBlocks();
 }
 
@@ -947,17 +1368,19 @@ function createHitParticles(position) {
 }
 
 function createParticles(position, blockType) {
-  const material = new THREE.MeshLambertMaterial({
-    map: blockType === "stone"
-      ? textureMap.stone
-      : blockType === "wood"
-        ? textureMap.wood
-        : blockType === "brick"
-          ? textureMap.brick
-          : blockType === "snow"
-            ? textureMap.snow
-            : textureMap.dirt,
-  });
+  const particleTexture = {
+    stone: textureMap.stone,
+    wood: textureMap.wood,
+    log: textureMap.wood,
+    leaves: textureMap.leaves,
+    snowLeaves: textureMap.snowLeaves,
+    cactus: textureMap.cactus,
+    sand: textureMap.sand,
+    water: textureMap.water,
+    brick: textureMap.brick,
+    snow: textureMap.snow,
+  }[blockType] || textureMap.dirt;
+  const material = new THREE.MeshLambertMaterial({ map: particleTexture });
 
   for (let index = 0; index < 10; index += 1) {
     const particle = new THREE.Mesh(
@@ -1343,6 +1766,7 @@ function updateHealthBar() {
 
 function endGame() {
   state.isGameOver = true;
+  pauseBackgroundMusic();
   document.exitPointerLock();
   gameOverScreen.classList.remove("is-hidden");
 }
@@ -1387,7 +1811,7 @@ function restartGame() {
 
 // ===== 10. 입력과 화면 =====
 function selectInventorySlot(slotIndex) {
-  if (slotIndex < 1 || slotIndex > 4) {
+  if (slotIndex < 1 || slotIndex > CONFIG.HOTBAR_SIZE) {
     return;
   }
   state.selectedHotbarSlot = slotIndex;
@@ -1405,7 +1829,13 @@ function selectInventorySlot(slotIndex) {
 function renderInventoryPanel() {
   blockStorage.innerHTML = "";
   INVENTORY_TYPES.forEach((blockType) => {
-    const blockNames = { grass: "잔디", wood: "나무", stone: "돌", brick: "벽돌" };
+    const blockNames = {
+      grass: "잔디",
+      wood: "나무",
+      stone: "돌",
+      brick: "벽돌",
+      sand: "모래",
+    };
     const itemElement = document.createElement("div");
     itemElement.className = "storage-item";
     const iconElement = document.createElement("img");
@@ -1526,6 +1956,7 @@ function resumeGame() {
     state.isPaused = false;
     startButton.style.display = "none";
     requestGamePointerLock();
+    startBackgroundMusic();
   }
 }
 
@@ -1534,6 +1965,7 @@ function pauseGame() {
     return;
   }
   state.isPaused = true;
+  pauseBackgroundMusic();
   state.keys = {};
   state.isCrouching = false;
   state.mouseButtons.left = false;
@@ -1568,7 +2000,18 @@ startButton.addEventListener("click", () => {
   state.isStarted = true;
   state.isPaused = false;
   startButton.style.display = "none";
+  startBackgroundMusic();
   requestGamePointerLock();
+});
+
+musicToggleButton.addEventListener("click", () => {
+  state.musicEnabled = !state.musicEnabled;
+  updateMusicToggle();
+  if (state.musicEnabled) {
+    startBackgroundMusic();
+  } else {
+    pauseBackgroundMusic();
+  }
 });
 
 shopButton.addEventListener("click", () => {
@@ -1612,6 +2055,7 @@ document.addEventListener("pointerlockchange", () => {
     !state.isPointerLockUnavailable
   ) {
     state.isPaused = true;
+    pauseBackgroundMusic();
     state.keys = {};
     state.isCrouching = false;
     state.mouseButtons.left = false;
@@ -1732,13 +2176,17 @@ window.addEventListener("resize", () => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
+    pauseBackgroundMusic();
     state.keys = {};
     state.mouseButtons.left = false;
     state.mouseButtons.right = false;
     state.isCrouching = false;
+  } else if (state.isStarted && !state.isPaused) {
+    startBackgroundMusic();
   }
 });
 
+window.addEventListener("beforeunload", pauseBackgroundMusic);
 window.addEventListener("beforeunload", saveChangedBlocks);
 window.addEventListener("beforeunload", saveRpgProgress);
 
@@ -1799,6 +2247,7 @@ function initGame() {
   updateHealthBar();
   updateRpgStatus();
   updateInventoryDisplay();
+  updateMusicToggle();
   renderInventoryPanel();
   renderShopPanel();
   animate();

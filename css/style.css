@@ -155,21 +155,24 @@ body {
   left: 50%;
   bottom: 24px;
   transform: translateX(-50%);
-  display: flex;
-  gap: 6px;
+  width: min(94vw, 760px);
+  display: grid;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+  gap: 4px;
   z-index: 5;
 }
 
 .inventory-slot {
   position: relative;
-  width: 82px;
-  height: 82px;
-  border: 3px solid #303030;
+  min-width: 0;
+  height: clamp(58px, 7.5vw, 78px);
+  border: 2px solid #303030;
   background: rgba(40, 40, 40, 0.82);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
 }
 
 .inventory-slot.is-selected {
@@ -186,16 +189,24 @@ body {
 }
 
 .inventory-color {
-  width: 38px;
-  height: 38px;
+  width: clamp(22px, 3.5vw, 36px);
+  height: clamp(22px, 3.5vw, 36px);
   object-fit: contain;
   image-rendering: pixelated;
   border: 2px solid rgba(255, 255, 255, 0.35);
 }
 
+.inventory-slot.is-empty .inventory-color {
+  visibility: hidden;
+}
+
 .inventory-name {
   margin-top: 4px;
-  font-size: 12px;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: clamp(7px, 1.15vw, 12px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   text-shadow: 1px 1px 2px black;
 }
 
@@ -203,15 +214,19 @@ body {
   position: absolute;
   right: 5px;
   bottom: 3px;
-  min-width: 18px;
-  height: 18px;
-  padding: 1px 3px;
+  min-width: 15px;
+  height: 16px;
+  padding: 0 2px;
   border-radius: 2px;
   background: rgba(15, 15, 15, 0.82);
   color: #ffffff;
   text-align: center;
-  font-size: 11px;
+  font-size: 10px;
   line-height: 16px;
+}
+
+.inventory-count:empty {
+  display: none;
 }
 
 .overlay-panel {
@@ -242,6 +257,8 @@ body {
 
 .panel-header button,
 #shop-button,
+#inventory-button,
+#music-toggle,
 .shop-item button,
 .storage-item button {
   border: 2px solid #bfc3c5;
@@ -256,27 +273,29 @@ body {
   padding: 6px 10px;
 }
 
-#shop-button {
+#game-controls {
   position: absolute;
   right: 20px;
-  bottom: 20px;
+  top: 210px;
   z-index: 6;
-  padding: 8px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 290px;
+}
+
+#game-controls button {
+  padding: 8px 10px;
+}
+
+#shop-button {
   background: #6e5527;
 }
 
-#inventory-button {
-  position: absolute;
-  right: 116px;
-  bottom: 20px;
-  z-index: 6;
-  padding: 8px 12px;
-  border: 2px solid #bfc3c5;
-  border-radius: 3px;
+#inventory-button,
+#music-toggle {
   background: #4d5558;
-  color: white;
-  cursor: pointer;
-  font-weight: bold;
 }
 
 .storage-grid,

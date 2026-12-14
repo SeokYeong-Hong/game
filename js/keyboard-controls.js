@@ -30,7 +30,7 @@
       } else if (event.code === "Space") {
         event.preventDefault();
         handlers.onJump();
-      } else if (/^Digit[1-4]$/.test(event.code)) {
+      } else if (/^Digit[1-9]$/.test(event.code)) {
         handlers.onSelectSlot(Number(event.code.slice(-1)));
       } else if (event.code === "KeyI") {
         handlers.onToggleInventory();

@@ -34,11 +34,12 @@
       <span id="quest-progress">좀비 처치 0 / 5</span>
       <span class="rpg-control">좌클릭: 공격 / 블록 채집 · 우클릭: 설치</span>
       <span class="rpg-control">가방: I / 상점: P</span>
+      <span class="rpg-control">숫자키 1-9: 핫바 선택</span>
       <span class="rpg-control">세계 초기화: R</span>
       <span class="rpg-control">Esc: 일시정지 / 클릭: 계속</span>
     </aside>
 
-    <div id="inventory-bar" aria-label="인벤토리">
+    <div id="inventory-bar" aria-label="핫바 1부터 9">
       <div class="inventory-slot is-selected" data-slot="1">
         <span class="inventory-key">1</span>
         <img class="inventory-color" src="../assets/icons/grass.svg" alt="" />
@@ -63,6 +64,36 @@
         <span class="inventory-name">벽돌</span>
         <span class="inventory-count" data-count-slot="4">8</span>
       </div>
+      <div class="inventory-slot is-empty" data-slot="5">
+        <span class="inventory-key">5</span>
+        <img class="inventory-color" src="../assets/icons/empty-slot.svg" alt="" />
+        <span class="inventory-name">빈 칸</span>
+        <span class="inventory-count" data-count-slot="5"></span>
+      </div>
+      <div class="inventory-slot is-empty" data-slot="6">
+        <span class="inventory-key">6</span>
+        <img class="inventory-color" src="../assets/icons/empty-slot.svg" alt="" />
+        <span class="inventory-name">빈 칸</span>
+        <span class="inventory-count" data-count-slot="6"></span>
+      </div>
+      <div class="inventory-slot is-empty" data-slot="7">
+        <span class="inventory-key">7</span>
+        <img class="inventory-color" src="../assets/icons/empty-slot.svg" alt="" />
+        <span class="inventory-name">빈 칸</span>
+        <span class="inventory-count" data-count-slot="7"></span>
+      </div>
+      <div class="inventory-slot is-empty" data-slot="8">
+        <span class="inventory-key">8</span>
+        <img class="inventory-color" src="../assets/icons/empty-slot.svg" alt="" />
+        <span class="inventory-name">빈 칸</span>
+        <span class="inventory-count" data-count-slot="8"></span>
+      </div>
+      <div class="inventory-slot is-empty" data-slot="9">
+        <span class="inventory-key">9</span>
+        <img class="inventory-color" src="../assets/icons/empty-slot.svg" alt="" />
+        <span class="inventory-name">빈 칸</span>
+        <span class="inventory-count" data-count-slot="9"></span>
+      </div>
     </div>
 
     <div id="inventory-panel" class="overlay-panel is-hidden" aria-label="가방">
@@ -70,7 +101,7 @@
         <h2>가방</h2>
         <button id="close-inventory-button" type="button">닫기</button>
       </div>
-      <p>아이템을 선택한 뒤 1~4를 누르면 해당 칸에 장착합니다.</p>
+      <p>아이템을 선택한 뒤 1~9를 누르면 해당 칸에 장착합니다.</p>
       <div id="block-storage" class="storage-grid"></div>
       <div id="item-storage" class="storage-grid"></div>
     </div>
@@ -83,8 +114,11 @@
       <div id="shop-list" class="shop-list"></div>
     </div>
 
-    <button id="inventory-button" type="button">가방 (I)</button>
-    <button id="shop-button" type="button">상점 (P)</button>
+    <div id="game-controls">
+      <button id="inventory-button" type="button">가방 (I)</button>
+      <button id="shop-button" type="button">상점 (P)</button>
+      <button id="music-toggle" type="button" aria-pressed="true">BGM 끄기</button>
+    </div>
     <div id="damage-overlay" aria-hidden="true"></div>
 
     <div id="game-over" class="is-hidden">
