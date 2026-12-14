@@ -22,10 +22,12 @@ const CONFIG = {
   PLAYER_MAX_HEALTH: 100,
   PLAYER_HEIGHT: 1.8,
   PLAYER_EYE_HEIGHT: 1.62,
-  CROUCH_HEIGHT: 1.25,
-  CROUCH_EYE_HEIGHT: 1.12,
+  CROUCH_HEIGHT: 0.9,
+  CROUCH_EYE_HEIGHT: 0.78,
   CROUCH_SPEED: 2.2,
-  PLAYER_RADIUS: 0.32,
+  PLAYER_RADIUS: 0.3,
+  COLLISION_EPSILON: 0.0001,
+  STEP_HEIGHT: 1.01,
   MELEE_DISTANCE: 4.5,
   MELEE_DAMAGE: 34,
   MELEE_COOLDOWN_SECONDS: 0.35,
@@ -547,9 +549,21 @@ function canPlayerOccupy(feetPosition) {
   const minY = feetPosition.y;
   const maxY = feetPosition.y + getPlayerHeight();
 
-  for (let x = Math.floor(minX); x <= Math.floor(maxX); x += 1) {
-    for (let z = Math.floor(minZ); z <= Math.floor(maxZ); z += 1) {
-      for (let y = Math.floor(minY); y <= Math.floor(maxY); y += 1) {
+  for (
+    let x = Math.floor(minX);
+    x <= Math.floor(maxX - CONFIG.COLLISION_EPSILON);
+    x += 1
+  ) {
+    for (
+      let z = Math.floor(minZ);
+      z <= Math.floor(maxZ - CONFIG.COLLISION_EPSILON);
+      z += 1
+    ) {
+      for (
+        let y = Math.floor(minY);
+        y <= Math.floor(maxY - CONFIG.COLLISION_EPSILON);
+        y += 1
+      ) {
         if (isBlockSolidAt(x, y, z)) {
           return false;
         }
@@ -566,8 +580,16 @@ function getPlayerGroundHeight(feetPosition) {
   const maxZ = feetPosition.z + CONFIG.PLAYER_RADIUS;
   let highestGround = -Infinity;
 
-  for (let x = Math.floor(minX); x <= Math.floor(maxX); x += 1) {
-    for (let z = Math.floor(minZ); z <= Math.floor(maxZ); z += 1) {
+  for (
+    let x = Math.floor(minX);
+    x <= Math.floor(maxX - CONFIG.COLLISION_EPSILON);
+    x += 1
+  ) {
+    for (
+      let z = Math.floor(minZ);
+      z <= Math.floor(maxZ - CONFIG.COLLISION_EPSILON);
+      z += 1
+    ) {
       for (let y = Math.floor(feetPosition.y); y >= 0; y -= 1) {
         if (isBlockSolidAt(x, y, z)) {
           highestGround = Math.max(highestGround, y + 1);
@@ -577,6 +599,28 @@ function getPlayerGroundHeight(feetPosition) {
     }
   }
   return highestGround;
+}
+
+function tryStepUp(nextPosition) {
+  if (state.isCrouching || !state.isOnGround) {
+    return false;
+  }
+
+  const groundHeight = getPlayerGroundHeight(nextPosition);
+  const stepHeight = groundHeight - playerPosition.y;
+  if (stepHeight <= CONFIG.COLLISION_EPSILON || stepHeight > CONFIG.STEP_HEIGHT) {
+    return false;
+  }
+
+  const steppedPosition = nextPosition.clone();
+  steppedPosition.y = groundHeight + CONFIG.COLLISION_EPSILON;
+  if (!canPlayerOccupy(steppedPosition)) {
+    return false;
+  }
+
+  playerPosition.copy(steppedPosition);
+  state.verticalSpeed = 0;
+  return true;
 }
 
 function resetPlayer() {
@@ -599,6 +643,17 @@ function resetPlayer() {
 function updatePlayer(dt) {
   if (!state.isStarted || state.isPaused || state.isGameOver) {
     return;
+  }
+
+  if (
+    state.isCrouching &&
+    !state.keys.ShiftLeft &&
+    !state.keys.ShiftRight
+  ) {
+    state.isCrouching = false;
+    if (!canPlayerOccupy(playerPosition)) {
+      state.isCrouching = true;
+    }
   }
 
   const forwardDirection = new THREE.Vector3(
@@ -641,6 +696,8 @@ function updatePlayer(dt) {
     getPlayerGroundHeight(nextXPosition) !== -Infinity;
   if (canMoveX && hasSneakSupportX) {
     playerPosition.x = nextXPosition.x;
+  } else if (movement.x !== 0 && (!hasSneakSupportX || !canMoveX)) {
+    tryStepUp(nextXPosition);
   }
 
   const nextZPosition = playerPosition.clone();
@@ -652,6 +709,8 @@ function updatePlayer(dt) {
     getPlayerGroundHeight(nextZPosition) !== -Infinity;
   if (canMoveZ && hasSneakSupportZ) {
     playerPosition.z = nextZPosition.z;
+  } else if (movement.z !== 0 && (!hasSneakSupportZ || !canMoveZ)) {
+    tryStepUp(nextZPosition);
   }
 
   state.verticalSpeed -= CONFIG.GRAVITY * dt;
@@ -676,6 +735,12 @@ function updatePlayer(dt) {
       state.verticalSpeed = 0;
       break;
     }
+  }
+
+  if (playerPosition.y < -8) {
+    resetPlayer();
+    showMessage("낙하에서 안전한 위치로 돌아왔습니다.");
+    return;
   }
 
   camera.position.set(
@@ -1157,38 +1222,6 @@ function updateZombieRespawns(dt) {
   }
 }
 
-function attackNearestZombie() {
-  if (!state.isStarted || state.isPaused || state.isGameOver) {
-    return;
-  }
-  if (state.meleeCooldownSeconds > 0) {
-    return;
-  }
-
-  let targetZombie = null;
-  let nearestDistance = CONFIG.MELEE_DISTANCE;
-  for (const zombie of zombieList) {
-    if (zombie.userData.isDead) {
-      continue;
-    }
-    const distance = Math.hypot(
-      zombie.position.x - playerPosition.x,
-      zombie.position.z - playerPosition.z,
-    );
-    if (distance < nearestDistance) {
-      nearestDistance = distance;
-      targetZombie = zombie;
-    }
-  }
-
-  if (!targetZombie) {
-    showMessage("공격 범위에 적이 없습니다.");
-    return;
-  }
-
-  attackTargetZombie(targetZombie);
-}
-
 function getTargetZombie() {
   camera.updateMatrixWorld();
   const attackDirection = camera.getWorldDirection(new THREE.Vector3());
@@ -1611,18 +1644,12 @@ window.installGameKeyboardControls({
   },
   onKeyUp(code) {
     state.keys[code] = false;
-    if (code === "ShiftLeft" || code === "ShiftRight") {
-      if (!state.keys.ShiftLeft && !state.keys.ShiftRight) {
-        state.isCrouching = false;
-      }
-    }
   },
   onJump: tryJump,
   onEscape: pauseGame,
   onSelectSlot(slotIndex) {
     selectInventorySlot(slotIndex);
   },
-  onAttack: attackNearestZombie,
   onToggleInventory() {
     if (!state.isStarted || state.isGameOver) {
       return;
