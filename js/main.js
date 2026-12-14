@@ -27,10 +27,10 @@ const CONFIG = {
   CROUCH_SPEED: 2.2,
   PLAYER_RADIUS: 0.3,
   COLLISION_EPSILON: 0.0001,
-  STEP_HEIGHT: 1.01,
   MELEE_DISTANCE: 4.5,
   MELEE_DAMAGE: 34,
   MELEE_COOLDOWN_SECONDS: 0.35,
+  MOUSE_ACTION_INTERVAL_SECONDS: 0.22,
   ZOMBIE_MAX_HEALTH: 68,
   QUEST_ZOMBIE_GOAL: 5,
   XP_PER_ZOMBIE: 30,
@@ -45,6 +45,15 @@ const SHOP_ITEMS = [
   { id: "steelSword", name: "강철검", price: 90, damage: 32, kind: "weapon" },
   { id: "snowBlock", name: "눈 블록", price: 25, damage: 0, kind: "block" },
 ];
+const ITEM_ICON_NAMES = {
+  grass: "grass",
+  wood: "wood",
+  stone: "stone",
+  brick: "brick",
+  snowBlock: "snow-block",
+  ironSword: "iron-sword",
+  steelSword: "steel-sword",
+};
 
 // ===== 2. 화면과 상태 =====
 const gameContainer = document.getElementById("game-container");
@@ -541,6 +550,17 @@ function getPlayerEyeHeight() {
   return state.isCrouching ? CONFIG.CROUCH_EYE_HEIGHT : CONFIG.PLAYER_EYE_HEIGHT;
 }
 
+function syncCameraToPlayer() {
+  camera.position.set(
+    playerPosition.x,
+    playerPosition.y + getPlayerEyeHeight(),
+    playerPosition.z,
+  );
+  camera.rotation.order = "YXZ";
+  camera.rotation.set(state.pitch, state.yaw, state.isCrouching ? 0.025 : 0);
+  camera.updateMatrixWorld(true);
+}
+
 function canPlayerOccupy(feetPosition) {
   const minX = feetPosition.x - CONFIG.PLAYER_RADIUS;
   const maxX = feetPosition.x + CONFIG.PLAYER_RADIUS;
@@ -601,28 +621,6 @@ function getPlayerGroundHeight(feetPosition) {
   return highestGround;
 }
 
-function tryStepUp(nextPosition) {
-  if (state.isCrouching || !state.isOnGround) {
-    return false;
-  }
-
-  const groundHeight = getPlayerGroundHeight(nextPosition);
-  const stepHeight = groundHeight - playerPosition.y;
-  if (stepHeight <= CONFIG.COLLISION_EPSILON || stepHeight > CONFIG.STEP_HEIGHT) {
-    return false;
-  }
-
-  const steppedPosition = nextPosition.clone();
-  steppedPosition.y = groundHeight + CONFIG.COLLISION_EPSILON;
-  if (!canPlayerOccupy(steppedPosition)) {
-    return false;
-  }
-
-  playerPosition.copy(steppedPosition);
-  state.verticalSpeed = 0;
-  return true;
-}
-
 function resetPlayer() {
   const spawnHeight = getTerrainHeight(0, 0);
   playerPosition.set(0.5, spawnHeight + 1.001, 0.5);
@@ -631,13 +629,7 @@ function resetPlayer() {
   state.isCrouching = false;
   state.yaw = 0;
   state.pitch = 0;
-  camera.position.set(
-    playerPosition.x,
-    playerPosition.y + getPlayerEyeHeight(),
-    playerPosition.z,
-  );
-  camera.rotation.order = "YXZ";
-  camera.rotation.set(state.pitch, state.yaw, 0);
+  syncCameraToPlayer();
 }
 
 function updatePlayer(dt) {
@@ -696,8 +688,6 @@ function updatePlayer(dt) {
     getPlayerGroundHeight(nextXPosition) !== -Infinity;
   if (canMoveX && hasSneakSupportX) {
     playerPosition.x = nextXPosition.x;
-  } else if (movement.x !== 0 && (!hasSneakSupportX || !canMoveX)) {
-    tryStepUp(nextXPosition);
   }
 
   const nextZPosition = playerPosition.clone();
@@ -709,8 +699,6 @@ function updatePlayer(dt) {
     getPlayerGroundHeight(nextZPosition) !== -Infinity;
   if (canMoveZ && hasSneakSupportZ) {
     playerPosition.z = nextZPosition.z;
-  } else if (movement.z !== 0 && (!hasSneakSupportZ || !canMoveZ)) {
-    tryStepUp(nextZPosition);
   }
 
   state.verticalSpeed -= CONFIG.GRAVITY * dt;
@@ -743,13 +731,7 @@ function updatePlayer(dt) {
     return;
   }
 
-  camera.position.set(
-    playerPosition.x,
-    playerPosition.y + getPlayerEyeHeight(),
-    playerPosition.z,
-  );
-  camera.rotation.order = "YXZ";
-  camera.rotation.set(state.pitch, state.yaw, state.isCrouching ? 0.025 : 0);
+  syncCameraToPlayer();
 }
 
 function tryJump() {
@@ -766,6 +748,7 @@ function tryJump() {
 
 // ===== 8. 블록 상호작용과 파티클 =====
 function getTargetBlock() {
+  camera.updateMatrixWorld(true);
   raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
   const targets = [];
   for (const chunkGroup of chunkMap.values()) {
@@ -807,6 +790,11 @@ function getInventoryTypeFromBlock(blockType) {
   return "stone";
 }
 
+function getItemIconPath(itemId) {
+  const iconName = ITEM_ICON_NAMES[itemId] || "stone";
+  return "../assets/icons/" + iconName + ".svg";
+}
+
 function updateInventoryDisplay() {
   inventoryCountElements.forEach((countElement) => {
     const slotIndex = Number(countElement.dataset.countSlot);
@@ -833,8 +821,8 @@ function updateInventoryDisplay() {
       snowBlock: "눈",
     };
     nameElement.textContent = item ? item.name : blockNames[itemId];
-    colorElement.className =
-      "inventory-color " + (item ? "weapon" : itemId);
+    colorElement.src = getItemIconPath(itemId);
+    colorElement.alt = item ? item.name : blockNames[itemId];
   });
 }
 
@@ -1313,6 +1301,7 @@ function applyZombieDamage() {
       playerPosition.copy(knockbackPosition);
     }
   }
+  syncCameraToPlayer();
   if (state.health <= 0) {
     endGame();
   }
@@ -1390,13 +1379,19 @@ function renderInventoryPanel() {
     const blockNames = { grass: "잔디", wood: "나무", stone: "돌", brick: "벽돌" };
     const itemElement = document.createElement("div");
     itemElement.className = "storage-item";
-    itemElement.innerHTML =
-      "<span>" + blockNames[blockType] + " × " +
-      state.inventoryCounts[blockType] + "</span>";
+    const iconElement = document.createElement("img");
+    iconElement.className = "storage-icon";
+    iconElement.src = getItemIconPath(blockType);
+    iconElement.alt = "";
+    const nameElement = document.createElement("span");
+    nameElement.textContent =
+      blockNames[blockType] + " × " + state.inventoryCounts[blockType];
     const equipButton = document.createElement("button");
     equipButton.type = "button";
     equipButton.textContent = "장착";
     equipButton.addEventListener("click", () => equipHotbarItem(blockType));
+    itemElement.appendChild(iconElement);
+    itemElement.appendChild(nameElement);
     itemElement.appendChild(equipButton);
     blockStorage.appendChild(itemElement);
   });
@@ -1408,12 +1403,19 @@ function renderInventoryPanel() {
     }
     const itemElement = document.createElement("div");
     itemElement.className = "storage-item";
-    itemElement.innerHTML = "<span>" + shopItem.name +
-      (shopItem.damage ? " (데미지 +" + shopItem.damage + ")" : "") + "</span>";
+    const iconElement = document.createElement("img");
+    iconElement.className = "storage-icon";
+    iconElement.src = getItemIconPath(shopItem.id);
+    iconElement.alt = "";
+    const nameElement = document.createElement("span");
+    nameElement.textContent = shopItem.name +
+      (shopItem.damage ? " (데미지 +" + shopItem.damage + ")" : "");
     const equipButton = document.createElement("button");
     equipButton.type = "button";
     equipButton.textContent = "장착";
     equipButton.addEventListener("click", () => equipHotbarItem(shopItem.id));
+    itemElement.appendChild(iconElement);
+    itemElement.appendChild(nameElement);
     itemElement.appendChild(equipButton);
     itemStorage.appendChild(itemElement);
   });
@@ -1440,13 +1442,20 @@ function renderShopPanel() {
     const description = shopItem.kind === "weapon"
       ? shopItem.name + " · 데미지 +" + shopItem.damage
       : shopItem.name + " · 설치 가능";
-    itemElement.innerHTML = "<span>" + description + "<br><strong>" +
-      shopItem.price + " 골드</strong></span>";
+    const iconElement = document.createElement("img");
+    iconElement.className = "storage-icon";
+    iconElement.src = getItemIconPath(shopItem.id);
+    iconElement.alt = "";
+    const descriptionElement = document.createElement("span");
+    descriptionElement.innerHTML = description + "<br><strong>" +
+      shopItem.price + " 골드</strong>";
     const buyButton = document.createElement("button");
     buyButton.type = "button";
     buyButton.textContent = state.ownedItems[shopItem.id] ? "보유 중" : "구매";
     buyButton.disabled = state.ownedItems[shopItem.id];
     buyButton.addEventListener("click", () => buyShopItem(shopItem.id));
+    itemElement.appendChild(iconElement);
+    itemElement.appendChild(descriptionElement);
     itemElement.appendChild(buyButton);
     shopList.appendChild(itemElement);
   });
@@ -1605,10 +1614,12 @@ renderer.domElement.addEventListener("mousedown", (event) => {
         breakTargetBlock();
       }
     }
+    state.mouseActionCooldownSeconds = CONFIG.MOUSE_ACTION_INTERVAL_SECONDS;
   }
   if (event.button === 2) {
     state.mouseButtons.right = true;
     placeTargetBlock();
+    state.mouseActionCooldownSeconds = CONFIG.MOUSE_ACTION_INTERVAL_SECONDS;
   }
 });
 
@@ -1633,6 +1644,7 @@ document.addEventListener("mousemove", (event) => {
   state.yaw -= event.movementX * lookSensitivity;
   state.pitch -= event.movementY * lookSensitivity;
   state.pitch = Math.max(-Math.PI / 2 + 0.05, Math.min(Math.PI / 2 - 0.05, state.pitch));
+  syncCameraToPlayer();
 });
 
 window.installGameKeyboardControls({
@@ -1710,17 +1722,17 @@ function updateGame(dt) {
       const targetZombie = getTargetZombie();
       if (targetZombie) {
         attackTargetZombie(targetZombie);
-        state.mouseActionCooldownSeconds = 0.28;
+        state.mouseActionCooldownSeconds = CONFIG.MOUSE_ACTION_INTERVAL_SECONDS;
       } else {
         const selectedItem = state.hotbarItems[state.selectedHotbarSlot - 1];
         if (INVENTORY_TYPES.includes(selectedItem) || selectedItem === "snowBlock") {
           breakTargetBlock();
-          state.mouseActionCooldownSeconds = 0.18;
+          state.mouseActionCooldownSeconds = CONFIG.MOUSE_ACTION_INTERVAL_SECONDS;
         }
       }
     } else if (state.mouseButtons.right) {
       placeTargetBlock();
-      state.mouseActionCooldownSeconds = 0.18;
+      state.mouseActionCooldownSeconds = CONFIG.MOUSE_ACTION_INTERVAL_SECONDS;
     }
   }
 
