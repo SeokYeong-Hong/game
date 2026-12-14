@@ -129,6 +129,8 @@ const state = {
   isPaused: false,
   isPointerLockUnavailable: false,
   hasPointerLockSession: false,
+  pointerLockRequestInProgress: false,
+  pointerLockRequestId: 0,
   isGameOver: false,
   selectedBlockType: "grass",
   selectedHotbarSlot: 1,
@@ -139,6 +141,9 @@ const state = {
   yaw: 0,
   pitch: 0,
   aimNdc: new THREE.Vector2(0, 0),
+  lastMouseX: null,
+  lastMouseY: null,
+  isInWater: false,
   keys: {},
   level: 1,
   experience: 0,
@@ -390,8 +395,9 @@ function createBlockMaterials(blockType) {
     const water = new THREE.MeshLambertMaterial({
       map: textureMap.water,
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.52,
       depthWrite: false,
+      side: THREE.DoubleSide,
     });
     return [water, water, water, water, water, water];
   }
@@ -471,7 +477,7 @@ function getTerrainHeight(x, z) {
     plains: 0,
   }[getBiome(x, z)];
   const height = Math.floor(5 + largeWave + crossWave + detailWave + biomeHeight);
-  return Math.max(3, Math.min(CONFIG.MAX_TERRAIN_HEIGHT, height));
+  return Math.max(1, Math.min(CONFIG.MAX_TERRAIN_HEIGHT, height));
 }
 
 function getTreeAtCell(cellX, cellZ) {
@@ -497,7 +503,7 @@ function getTreeAtCell(cellX, cellZ) {
   }
 
   const groundHeight = getTerrainHeight(treeX, treeZ);
-  if (groundHeight <= CONFIG.WATER_LEVEL - 2) {
+  if (groundHeight <= CONFIG.WATER_LEVEL - 1) {
     return null;
   }
   return {
@@ -545,7 +551,7 @@ function getBoulderAtCell(cellX, cellZ) {
     return null;
   }
   const groundHeight = getTerrainHeight(rockX, rockZ);
-  if (groundHeight <= CONFIG.WATER_LEVEL - 2) {
+  if (groundHeight <= CONFIG.WATER_LEVEL - 1) {
     return null;
   }
   return {
@@ -666,7 +672,7 @@ function getBlockTypeAt(x, y, z) {
 
   if (
     biome !== "desert" &&
-    terrainHeight <= CONFIG.WATER_LEVEL - 2 &&
+    terrainHeight <= CONFIG.WATER_LEVEL - 1 &&
     y <= CONFIG.WATER_LEVEL
   ) {
     return "water";
@@ -676,6 +682,8 @@ function getBlockTypeAt(x, y, z) {
 
 // ===== 5. 청크와 조합 인스턴스 =====
 const blockGeometry = new THREE.BoxGeometry(1, 1, 1);
+const waterSurfaceGeometry = new THREE.PlaneGeometry(1, 1);
+waterSurfaceGeometry.rotateX(-Math.PI / 2);
 
 function createChunk(chunkX, chunkZ) {
   const chunkKey = getChunkKey(chunkX, chunkZ);
@@ -736,6 +744,34 @@ function createChunk(chunkX, chunkZ) {
 
   for (const [blockType, blockKeys] of groupedBlockKeys.entries()) {
     if (blockKeys.length === 0) {
+      continue;
+    }
+
+    if (blockType === "water") {
+      const surfaceKeys = blockKeys.filter((key) => {
+        const [x, y, z] = key.split(",").map(Number);
+        return getBlockTypeAt(x, y + 1, z) !== "water";
+      });
+      if (surfaceKeys.length === 0) {
+        continue;
+      }
+      const surfaceMesh = new THREE.InstancedMesh(
+        waterSurfaceGeometry,
+        blockMaterials.water[0],
+        surfaceKeys.length,
+      );
+      surfaceMesh.userData.blockKeys = surfaceKeys;
+      surfaceMesh.userData.chunkKey = chunkKey;
+      surfaceMesh.renderOrder = 1;
+      const surfaceTransform = new THREE.Object3D();
+      surfaceKeys.forEach((key, index) => {
+        const [x, y, z] = key.split(",").map(Number);
+        surfaceTransform.position.set(x, y + 1, z);
+        surfaceTransform.updateMatrix();
+        surfaceMesh.setMatrixAt(index, surfaceTransform.matrix);
+      });
+      surfaceMesh.instanceMatrix.needsUpdate = true;
+      chunkGroup.add(surfaceMesh);
       continue;
     }
 
@@ -1023,6 +1059,48 @@ function getPlayerGroundHeight(feetPosition) {
   return highestGround;
 }
 
+function getPlayerWaterSurface(feetPosition) {
+  const minX = feetPosition.x - CONFIG.PLAYER_RADIUS;
+  const maxX = feetPosition.x + CONFIG.PLAYER_RADIUS;
+  const minZ = feetPosition.z - CONFIG.PLAYER_RADIUS;
+  const maxZ = feetPosition.z + CONFIG.PLAYER_RADIUS;
+  const playerTop = feetPosition.y + getPlayerHeight();
+  const scanTop = Math.max(
+    CONFIG.WATER_LEVEL,
+    Math.floor(playerTop - CONFIG.COLLISION_EPSILON),
+  );
+  let waterSurface = -Infinity;
+
+  for (
+    let x = Math.floor(minX);
+    x <= Math.floor(maxX - CONFIG.COLLISION_EPSILON);
+    x += 1
+  ) {
+    for (
+      let z = Math.floor(minZ);
+      z <= Math.floor(maxZ - CONFIG.COLLISION_EPSILON);
+      z += 1
+    ) {
+      for (let y = scanTop; y >= 0; y -= 1) {
+        if (getBlockTypeAt(x, y, z) === "water") {
+          let waterBottom = y;
+          while (
+            waterBottom > 0 &&
+            getBlockTypeAt(x, waterBottom - 1, z) === "water"
+          ) {
+            waterBottom -= 1;
+          }
+          if (feetPosition.y < y + 1 && playerTop > waterBottom) {
+            waterSurface = Math.max(waterSurface, y + 1);
+          }
+          break;
+        }
+      }
+    }
+  }
+  return waterSurface;
+}
+
 function hasSneakSupport(feetPosition) {
   const groundHeight = getPlayerGroundHeight(feetPosition);
   return (
@@ -1069,6 +1147,7 @@ function updatePlayer(dt) {
     -Math.sin(state.yaw),
   );
   const movement = new THREE.Vector3();
+  state.isInWater = Number.isFinite(getPlayerWaterSurface(playerPosition));
 
   if (state.keys.KeyW) {
     movement.add(forwardDirection);
@@ -1083,9 +1162,9 @@ function updatePlayer(dt) {
     movement.sub(rightDirection);
   }
   if (movement.lengthSq() > 0) {
-    const moveSpeed = state.isCrouching
+    const moveSpeed = (state.isCrouching
       ? CONFIG.CROUCH_SPEED
-      : CONFIG.PLAYER_SPEED;
+      : CONFIG.PLAYER_SPEED) * (state.isInWater ? 0.65 : 1);
     movement.normalize().multiplyScalar(moveSpeed * dt);
   }
 
@@ -1107,7 +1186,24 @@ function updatePlayer(dt) {
     playerPosition.z = nextZPosition.z;
   }
 
-  state.verticalSpeed -= CONFIG.GRAVITY * dt;
+  const waterSurface = getPlayerWaterSurface(playerPosition);
+  state.isInWater = Number.isFinite(waterSurface);
+  if (state.isInWater) {
+    const bodyCenterY = playerPosition.y + getPlayerHeight() / 2;
+    const submergedDepth = Math.max(0, waterSurface - bodyCenterY);
+    const buoyancy = Math.min(1, submergedDepth);
+    state.verticalSpeed +=
+      (-CONFIG.GRAVITY * 0.18 + buoyancy * CONFIG.GRAVITY * 0.5) * dt;
+    if (state.keys.Space) {
+      state.verticalSpeed = Math.min(
+        3.2,
+        state.verticalSpeed + CONFIG.GRAVITY * dt,
+      );
+    }
+    state.verticalSpeed = Math.max(-3.2, Math.min(3.2, state.verticalSpeed));
+  } else {
+    state.verticalSpeed -= CONFIG.GRAVITY * dt;
+  }
   const verticalMove = state.verticalSpeed * dt;
   const verticalStepCount = Math.max(1, Math.ceil(Math.abs(verticalMove) / 0.08));
   const verticalStep = verticalMove / verticalStepCount;
@@ -1115,6 +1211,19 @@ function updatePlayer(dt) {
   for (let step = 0; step < verticalStepCount; step += 1) {
     const nextYPosition = playerPosition.clone();
     nextYPosition.y += verticalStep;
+    if (verticalStep < 0) {
+      const groundHeight = getPlayerGroundHeight(playerPosition);
+      if (
+        Number.isFinite(groundHeight) &&
+        groundHeight <= playerPosition.y + CONFIG.COLLISION_EPSILON &&
+        nextYPosition.y <= groundHeight + 0.001
+      ) {
+        playerPosition.y = groundHeight + 0.001;
+        state.isOnGround = true;
+        state.verticalSpeed = 0;
+        break;
+      }
+    }
     if (canPlayerOccupy(nextYPosition)) {
       playerPosition.y = nextYPosition.y;
       state.isOnGround = false;
@@ -1142,6 +1251,17 @@ function updatePlayer(dt) {
 
 function tryJump() {
   if (
+    state.isInWater &&
+    state.isStarted &&
+    !state.isPaused &&
+    !state.isGameOver
+  ) {
+    state.verticalSpeed = Math.max(state.verticalSpeed, CONFIG.JUMP_POWER);
+    state.isOnGround = false;
+    return;
+  }
+
+  if (
     state.isOnGround &&
     !state.isCrouching &&
     !state.isPaused &&
@@ -1154,7 +1274,10 @@ function tryJump() {
 
 // ===== 8. 블록 상호작용과 파티클 =====
 function getAimNdc(event) {
-  if (document.pointerLockElement === renderer.domElement) {
+  if (
+    document.pointerLockElement === renderer.domElement ||
+    (state.isStarted && !state.isPaused && !state.isGameOver)
+  ) {
     return new THREE.Vector2(0, 0);
   }
 
@@ -1766,29 +1889,55 @@ function updateHealthBar() {
 
 function endGame() {
   state.isGameOver = true;
+  syncGameCursor();
   pauseBackgroundMusic();
   document.exitPointerLock();
   gameOverScreen.classList.remove("is-hidden");
 }
 
+function syncGameCursor() {
+  document.body.classList.toggle(
+    "game-active",
+    state.isStarted && !state.isPaused && !state.isGameOver,
+  );
+}
+
 function requestGamePointerLock() {
-  if (state.isPointerLockUnavailable) {
+  if (document.pointerLockElement === renderer.domElement) {
     return;
   }
+
+  const requestId = ++state.pointerLockRequestId;
+  state.pointerLockRequestInProgress = true;
+  const useMouseLookFallback = (error) => {
+    if (state.pointerLockRequestId !== requestId) {
+      return;
+    }
+    state.pointerLockRequestInProgress = false;
+    state.isPointerLockUnavailable = true;
+    state.lastMouseX = null;
+    state.lastMouseY = null;
+    syncGameCursor();
+    console.warn("마우스 시야 고정을 사용할 수 없습니다.", error);
+    showMessage("마우스 잠금 없이도 십자선 조작과 시야 회전이 가능합니다.");
+  };
 
   try {
     const requestResult = renderer.domElement.requestPointerLock();
     if (requestResult && typeof requestResult.catch === "function") {
-      requestResult.catch((error) => {
-        state.isPointerLockUnavailable = true;
-        console.warn("마우스 시야 고정을 사용할 수 없습니다.", error);
-        showMessage("마우스 잠금 없이도 마우스로 시야를 돌릴 수 있습니다.");
-      });
+      requestResult.catch(useMouseLookFallback);
     }
+    window.setTimeout(() => {
+      if (
+        state.pointerLockRequestId === requestId &&
+        state.pointerLockRequestInProgress &&
+        document.pointerLockElement !== renderer.domElement
+      ) {
+        useMouseLookFallback(new Error("Pointer lock request timed out."));
+      }
+    }, 500);
   } catch (error) {
-    state.isPointerLockUnavailable = true;
-    console.warn("마우스 시야 고정을 사용할 수 없습니다.", error);
-    showMessage("마우스 잠금 없이도 마우스로 시야를 돌릴 수 있습니다.");
+    useMouseLookFallback(error);
   }
 }
 
@@ -1947,6 +2096,7 @@ function setOverlayPanel(panel, shouldOpen) {
   panel.classList.toggle("is-hidden", !shouldOpen);
   if (shouldOpen) {
     state.isPaused = true;
+    syncGameCursor();
     document.exitPointerLock();
   }
 }
@@ -1955,6 +2105,7 @@ function resumeGame() {
   if (state.isStarted && !state.isGameOver) {
     state.isPaused = false;
     startButton.style.display = "none";
+    syncGameCursor();
     requestGamePointerLock();
     startBackgroundMusic();
   }
@@ -1965,9 +2116,12 @@ function pauseGame() {
     return;
   }
   state.isPaused = true;
+  syncGameCursor();
   pauseBackgroundMusic();
   state.keys = {};
   state.isCrouching = false;
+  state.lastMouseX = null;
+  state.lastMouseY = null;
   state.mouseButtons.left = false;
   state.mouseButtons.right = false;
   inventoryPanel.classList.add("is-hidden");
@@ -2000,6 +2154,7 @@ startButton.addEventListener("click", () => {
   state.isStarted = true;
   state.isPaused = false;
   startButton.style.display = "none";
+  syncGameCursor();
   startBackgroundMusic();
   requestGamePointerLock();
 });
@@ -2043,6 +2198,10 @@ document.addEventListener("pointerlockchange", () => {
     !shopPanel.classList.contains("is-hidden");
 
   if (hasPointerLock) {
+    state.pointerLockRequestInProgress = false;
+    state.isPointerLockUnavailable = false;
+    state.lastMouseX = null;
+    state.lastMouseY = null;
     state.hasPointerLockSession = true;
     state.isPaused = false;
     startButton.style.display = "none";
@@ -2052,19 +2211,26 @@ document.addEventListener("pointerlockchange", () => {
     !state.isGameOver &&
     !hasOpenPanel &&
     state.hasPointerLockSession &&
+    !state.pointerLockRequestInProgress &&
     !state.isPointerLockUnavailable
   ) {
     state.isPaused = true;
+    syncGameCursor();
     pauseBackgroundMusic();
     state.keys = {};
     state.isCrouching = false;
+    state.lastMouseX = null;
+    state.lastMouseY = null;
     state.mouseButtons.left = false;
     state.mouseButtons.right = false;
     startButton.textContent = "계속 플레이";
     startButton.style.display = "block";
   } else if (hasOpenPanel) {
     state.isPaused = true;
+    syncGameCursor();
     startButton.style.display = "none";
+  } else {
+    syncGameCursor();
   }
 });
 
@@ -2113,10 +2279,28 @@ document.addEventListener("mousemove", (event) => {
   ) {
     return;
   }
+  const hasPointerLock = document.pointerLockElement === renderer.domElement;
+  if (!hasPointerLock && !renderer.domElement.contains(event.target)) {
+    state.lastMouseX = event.clientX;
+    state.lastMouseY = event.clientY;
+    return;
+  }
+
   const lookSensitivity = 0.0022;
-  getAimNdc(event);
-  state.yaw -= event.movementX * lookSensitivity;
-  state.pitch -= event.movementY * lookSensitivity;
+  const deltaX = hasPointerLock
+    ? event.movementX
+    : state.lastMouseX === null
+      ? 0
+      : event.clientX - state.lastMouseX;
+  const deltaY = hasPointerLock
+    ? event.movementY
+    : state.lastMouseY === null
+      ? 0
+      : event.clientY - state.lastMouseY;
+  state.lastMouseX = hasPointerLock ? null : event.clientX;
+  state.lastMouseY = hasPointerLock ? null : event.clientY;
+  state.yaw -= deltaX * lookSensitivity;
+  state.pitch -= deltaY * lookSensitivity;
   state.pitch = Math.max(-Math.PI / 2 + 0.05, Math.min(Math.PI / 2 - 0.05, state.pitch));
   syncCameraToPlayer();
 });

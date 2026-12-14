@@ -10,6 +10,11 @@ body {
   font-family: "Malgun Gothic", sans-serif;
 }
 
+body.game-active,
+body.game-active * {
+  cursor: none !important;
+}
+
 #game-container,
 #game-container canvas {
   position: absolute;
