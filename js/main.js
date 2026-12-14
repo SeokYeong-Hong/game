@@ -658,6 +658,7 @@ function getBlockTypeAt(x, y, z) {
         terrainHeight <= CONFIG.WATER_LEVEL - 1 &&
         getBlockTypeAt(x, y + 1, z) === "water"
       ) {
+        // 위쪽 물과 연결된 채굴 칸은 다시 물로 채워 연속성을 유지한다.
         return "water";
       }
       return null;
@@ -686,6 +687,7 @@ function getBlockTypeAt(x, y, z) {
     return "stone";
   }
 
+  // 생물군계 경계에서 저지대 물이 끊기지 않도록 전역 수위를 사용한다.
   if (terrainHeight <= CONFIG.WATER_LEVEL - 1 && y <= CONFIG.WATER_LEVEL) {
     return "water";
   }
@@ -697,10 +699,111 @@ function getBlockTypeAt(x, y, z) {
 
 // ===== 5. 청크와 조합 인스턴스 =====
 const blockGeometry = new THREE.BoxGeometry(1, 1, 1);
+// 블록 좌표는 셀의 시작점이므로 충돌 격자에 맞춰 중앙 큐브를 이동한다.
 blockGeometry.translate(0.5, 0.5, 0.5);
 const waterSurfaceGeometry = new THREE.PlaneGeometry(1, 1);
+// 기본 평면은 세워져 있으므로 수면을 표현하도록 눕힌다.
 waterSurfaceGeometry.rotateX(-Math.PI / 2);
 const waterSideGeometry = new THREE.PlaneGeometry(1, 1);
+// 각 방향의 옆면 위치와 회전을 셀의 시작점 기준으로 정의한다.
+const WATER_SIDE_FACES = [
+  { dx: 1, dz: 0, cellX: 1, cellZ: 0.5, rotationY: Math.PI / 2 },
+  { dx: -1, dz: 0, cellX: 0, cellZ: 0.5, rotationY: -Math.PI / 2 },
+  { dx: 0, dz: 1, cellX: 0.5, cellZ: 1, rotationY: 0 },
+  { dx: 0, dz: -1, cellX: 0.5, cellZ: 0, rotationY: Math.PI },
+];
+
+function addWaterMeshes(chunkGroup, chunkKey, waterBlockKeys) {
+  const waterKeySet = new Set(waterBlockKeys);
+  addWaterSurfaceMesh(chunkGroup, chunkKey, waterBlockKeys, waterKeySet);
+  addWaterSideMesh(chunkGroup, chunkKey, waterBlockKeys, waterKeySet);
+}
+
+function addWaterSurfaceMesh(chunkGroup, chunkKey, waterBlockKeys, waterKeySet) {
+  // 물기둥의 맨 위 칸에만 수평 수면을 그린다.
+  const surfaceKeys = waterBlockKeys.filter((key) => {
+    const [x, y, z] = key.split(",").map(Number);
+    const aboveKey = getBlockKey(x, y + 1, z);
+    return (
+      !waterKeySet.has(aboveKey) &&
+      getBlockTypeAt(x, y + 1, z) !== "water"
+    );
+  });
+  if (surfaceKeys.length === 0) {
+    return;
+  }
+
+  const surfaceMesh = new THREE.InstancedMesh(
+    waterSurfaceGeometry,
+    blockMaterials.water[0],
+    surfaceKeys.length,
+  );
+  surfaceMesh.userData.blockKeys = surfaceKeys;
+  surfaceMesh.userData.chunkKey = chunkKey;
+  surfaceMesh.renderOrder = 1;
+  const transform = new THREE.Object3D();
+
+  surfaceKeys.forEach((key, index) => {
+    const [x, y, z] = key.split(",").map(Number);
+    // 물 셀의 위쪽 경계(y+1)에 수면을 맞춘다.
+    transform.position.set(x + 0.5, y + 1, z + 0.5);
+    transform.updateMatrix();
+    surfaceMesh.setMatrixAt(index, transform.matrix);
+  });
+
+  surfaceMesh.instanceMatrix.needsUpdate = true;
+  chunkGroup.add(surfaceMesh);
+}
+
+function addWaterSideMesh(chunkGroup, chunkKey, waterBlockKeys, waterKeySet) {
+  const sideInstances = [];
+  // 인접 칸이 물이 아닐 때만 해안 측면을 그린다.
+  for (const key of waterBlockKeys) {
+    const [x, y, z] = key.split(",").map(Number);
+    for (const side of WATER_SIDE_FACES) {
+      const neighborKey = getBlockKey(x + side.dx, y, z + side.dz);
+      if (
+        !waterKeySet.has(neighborKey) &&
+        getBlockTypeAt(x + side.dx, y, z + side.dz) !== "water"
+      ) {
+        sideInstances.push({ key, x, y, z, side });
+      }
+    }
+  }
+  if (sideInstances.length === 0) {
+    return;
+  }
+
+  const sideMesh = new THREE.InstancedMesh(
+    waterSideGeometry,
+    blockMaterials.water[0],
+    sideInstances.length,
+  );
+  sideMesh.userData.blockKeys = sideInstances.map((instance) => instance.key);
+  sideMesh.userData.chunkKey = chunkKey;
+  sideMesh.userData.isWaterSideVisual = true;
+  sideMesh.renderOrder = 1;
+  const transform = new THREE.Object3D();
+  // 투명한 측면을 물 안쪽으로 조금 옮겨 해안 블록과 겹쳐 보이는 현상을 막는다.
+  const inset = 0.003;
+
+  sideInstances.forEach((instance, index) => {
+    const { x, y, z, side } = instance;
+    const xInset = side.dx === 0 ? 0 : -side.dx * inset;
+    const zInset = side.dz === 0 ? 0 : -side.dz * inset;
+    transform.position.set(
+      x + side.cellX + xInset,
+      y + 0.5,
+      z + side.cellZ + zInset,
+    );
+    transform.rotation.set(0, side.rotationY, 0);
+    transform.updateMatrix();
+    sideMesh.setMatrixAt(index, transform.matrix);
+  });
+
+  sideMesh.instanceMatrix.needsUpdate = true;
+  chunkGroup.add(sideMesh);
+}
 
 function createChunk(chunkX, chunkZ) {
   const chunkKey = getChunkKey(chunkX, chunkZ);
@@ -765,91 +868,7 @@ function createChunk(chunkX, chunkZ) {
     }
 
     if (blockType === "water") {
-      const waterBlockKeys = new Set(blockKeys);
-      const surfaceKeys = blockKeys.filter((key) => {
-        const [x, y, z] = key.split(",").map(Number);
-        const aboveKey = getBlockKey(x, y + 1, z);
-        return (
-          !waterBlockKeys.has(aboveKey) &&
-          getBlockTypeAt(x, y + 1, z) !== "water"
-        );
-      });
-      if (surfaceKeys.length > 0) {
-        const surfaceMesh = new THREE.InstancedMesh(
-          waterSurfaceGeometry,
-          blockMaterials.water[0],
-          surfaceKeys.length,
-        );
-        surfaceMesh.userData.blockKeys = surfaceKeys;
-        surfaceMesh.userData.chunkKey = chunkKey;
-        surfaceMesh.renderOrder = 1;
-        const surfaceTransform = new THREE.Object3D();
-        surfaceKeys.forEach((key, index) => {
-          const [x, y, z] = key.split(",").map(Number);
-          surfaceTransform.position.set(x + 0.5, y + 1, z + 0.5);
-          surfaceTransform.updateMatrix();
-          surfaceMesh.setMatrixAt(index, surfaceTransform.matrix);
-        });
-        surfaceMesh.instanceMatrix.needsUpdate = true;
-        chunkGroup.add(surfaceMesh);
-      }
-
-      const sideInstances = [];
-      const exposedSides = [
-        { dx: 1, dz: 0, offsetX: 1, offsetZ: 0.5, rotationY: Math.PI / 2 },
-        { dx: -1, dz: 0, offsetX: 0, offsetZ: 0.5, rotationY: -Math.PI / 2 },
-        { dx: 0, dz: 1, offsetX: 0.5, offsetZ: 1, rotationY: 0 },
-        { dx: 0, dz: -1, offsetX: 0.5, offsetZ: 0, rotationY: Math.PI },
-      ];
-      for (const key of blockKeys) {
-        const [x, y, z] = key.split(",").map(Number);
-        for (const side of exposedSides) {
-          const neighborKey = getBlockKey(
-            x + side.dx,
-            y,
-            z + side.dz,
-          );
-          if (
-            !waterBlockKeys.has(neighborKey) &&
-            getBlockTypeAt(x + side.dx, y, z + side.dz) !== "water"
-          ) {
-            sideInstances.push({ key, x, y, z, side });
-          }
-        }
-      }
-
-      if (sideInstances.length > 0) {
-        const sideMesh = new THREE.InstancedMesh(
-          waterSideGeometry,
-          blockMaterials.water[0],
-          sideInstances.length,
-        );
-        sideMesh.userData.blockKeys = sideInstances.map((instance) => instance.key);
-        sideMesh.userData.chunkKey = chunkKey;
-        sideMesh.userData.isWaterSideVisual = true;
-        sideMesh.renderOrder = 1;
-        const sideTransform = new THREE.Object3D();
-        sideInstances.forEach((instance, index) => {
-          const { x, y, z, side } = instance;
-          const inset = 0.003;
-          const xPosition = side.offsetX === 1
-            ? x + 1 - inset
-            : side.offsetX === 0
-              ? x + inset
-              : x + side.offsetX;
-          const zPosition = side.offsetZ === 1
-            ? z + 1 - inset
-            : side.offsetZ === 0
-              ? z + inset
-              : z + side.offsetZ;
-          sideTransform.position.set(xPosition, y + 0.5, zPosition);
-          sideTransform.rotation.set(0, side.rotationY, 0);
-          sideTransform.updateMatrix();
-          sideMesh.setMatrixAt(index, sideTransform.matrix);
-        });
-        sideMesh.instanceMatrix.needsUpdate = true;
-        chunkGroup.add(sideMesh);
-      }
+      addWaterMeshes(chunkGroup, chunkKey, blockKeys);
       continue;
     }
 
@@ -1137,6 +1156,7 @@ function getPlayerGroundHeight(feetPosition) {
   return highestGround;
 }
 
+// 플레이어와 실제로 겹치는 물기둥의 가장 높은 수면을 찾는다.
 function getPlayerWaterSurface(feetPosition) {
   const minX = feetPosition.x - CONFIG.PLAYER_RADIUS;
   const maxX = feetPosition.x + CONFIG.PLAYER_RADIUS;
@@ -1243,10 +1263,12 @@ function updatePlayer(dt) {
     movement.sub(rightDirection);
   }
   if (movement.lengthSq() > 0) {
-    const moveSpeed = (state.isCrouching
+    const moveSpeed = state.isCrouching
       ? CONFIG.CROUCH_SPEED
-      : CONFIG.PLAYER_SPEED) * (state.isInWater ? 0.65 : 1);
-    movement.normalize().multiplyScalar(moveSpeed * dt);
+      : CONFIG.PLAYER_SPEED;
+    movement.normalize().multiplyScalar(
+      moveSpeed * (state.isInWater ? 0.65 : 1) * dt,
+    );
   }
 
   const nextXPosition = playerPosition.clone();
@@ -1270,6 +1292,7 @@ function updatePlayer(dt) {
   const waterSurface = getPlayerWaterSurface(playerPosition);
   state.isInWater = Number.isFinite(waterSurface);
   if (state.isInWater) {
+    // 부력은 주지 않는다. 중력으로 가라앉고 Space를 누를 때만 위로 헤엄친다.
     state.verticalSpeed -=
       CONFIG.GRAVITY * CONFIG.WATER_GRAVITY_SCALE * dt;
     if (state.keys.Space) {
@@ -1329,6 +1352,7 @@ function updatePlayer(dt) {
   state.isUnderwater =
     state.isInWater &&
     playerPosition.y + getPlayerEyeHeight() < finalWaterSurface;
+  // 카메라 눈높이가 수면 아래일 때만 화면에 수중 색감을 적용한다.
   document.body.classList.toggle("is-underwater", state.isUnderwater);
   syncCameraToPlayer();
 }
@@ -1340,6 +1364,7 @@ function tryJump() {
     !state.isPaused &&
     !state.isGameOver
   ) {
+    // 호수 바닥에 닿아 있어도 Space 한 번으로 헤엄칠 수 있게 한다.
     state.verticalSpeed = Math.max(state.verticalSpeed, CONFIG.JUMP_POWER);
     state.isOnGround = false;
     return;
