@@ -26,7 +26,7 @@ const CONFIG = {
   CROUCH_EYE_HEIGHT: 1.12,
   CROUCH_SPEED: 2.2,
   PLAYER_RADIUS: 0.32,
-  MELEE_DISTANCE: 3,
+  MELEE_DISTANCE: 4.5,
   MELEE_DAMAGE: 34,
   MELEE_COOLDOWN_SECONDS: 0.35,
   ZOMBIE_MAX_HEALTH: 68,
@@ -96,6 +96,9 @@ raycaster.far = CONFIG.REACH_DISTANCE;
 
 const state = {
   isStarted: false,
+  isPaused: false,
+  isPointerLockUnavailable: false,
+  hasPointerLockSession: false,
   isGameOver: false,
   selectedBlockType: "grass",
   selectedHotbarSlot: 1,
@@ -128,6 +131,7 @@ const state = {
     brick: 8,
     snowBlock: 0,
   },
+  zombieRespawnTimers: [],
 };
 
 let audioContext = null;
@@ -593,7 +597,7 @@ function resetPlayer() {
 }
 
 function updatePlayer(dt) {
-  if (!state.isStarted || state.isGameOver) {
+  if (!state.isStarted || state.isPaused || state.isGameOver) {
     return;
   }
 
@@ -684,7 +688,12 @@ function updatePlayer(dt) {
 }
 
 function tryJump() {
-  if (state.isOnGround && !state.isCrouching && !state.isGameOver) {
+  if (
+    state.isOnGround &&
+    !state.isCrouching &&
+    !state.isPaused &&
+    !state.isGameOver
+  ) {
     state.verticalSpeed = CONFIG.JUMP_POWER;
     state.isOnGround = false;
   }
@@ -1022,7 +1031,7 @@ function spawnZombies() {
 }
 
 function updateZombies(dt) {
-  if (state.isGameOver) {
+  if (state.isPaused || state.isGameOver) {
     return;
   }
 
@@ -1129,19 +1138,27 @@ function defeatZombie(zombie) {
 
   gainExperience(CONFIG.XP_PER_ZOMBIE);
 
-  window.setTimeout(() => {
-    if (!state.isGameOver) {
-      const angle = Math.random() * Math.PI * 2;
-      const distance = 10 + Math.random() * 8;
-      const x = Math.floor(playerPosition.x + Math.cos(angle) * distance);
-      const z = Math.floor(playerPosition.z + Math.sin(angle) * distance);
-      createZombie(x, z);
+  state.zombieRespawnTimers.push(4);
+}
+
+function updateZombieRespawns(dt) {
+  for (let index = state.zombieRespawnTimers.length - 1; index >= 0; index -= 1) {
+    state.zombieRespawnTimers[index] -= dt;
+    if (state.zombieRespawnTimers[index] > 0) {
+      continue;
     }
-  }, 4000);
+
+    state.zombieRespawnTimers.splice(index, 1);
+    const angle = Math.random() * Math.PI * 2;
+    const distance = 10 + Math.random() * 8;
+    const x = Math.floor(playerPosition.x + Math.cos(angle) * distance);
+    const z = Math.floor(playerPosition.z + Math.sin(angle) * distance);
+    createZombie(x, z);
+  }
 }
 
 function attackNearestZombie() {
-  if (!state.isStarted || state.isGameOver) {
+  if (!state.isStarted || state.isPaused || state.isGameOver) {
     return;
   }
   if (state.meleeCooldownSeconds > 0) {
@@ -1154,7 +1171,10 @@ function attackNearestZombie() {
     if (zombie.userData.isDead) {
       continue;
     }
-    const distance = zombie.position.distanceTo(playerPosition);
+    const distance = Math.hypot(
+      zombie.position.x - playerPosition.x,
+      zombie.position.z - playerPosition.z,
+    );
     if (distance < nearestDistance) {
       nearestDistance = distance;
       targetZombie = zombie;
@@ -1170,25 +1190,34 @@ function attackNearestZombie() {
 }
 
 function getTargetZombie() {
-  raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
-  const intersections = raycaster.intersectObjects(zombieList, true);
-  if (intersections.length === 0) {
-    return null;
-  }
+  camera.updateMatrixWorld();
+  const attackDirection = camera.getWorldDirection(new THREE.Vector3());
+  const attackOrigin = camera.position;
+  let targetZombie = null;
+  let nearestHitDistance = CONFIG.MELEE_DISTANCE;
 
-  let hitObject = intersections[0].object;
-  while (hitObject.parent && !zombieList.includes(hitObject)) {
-    hitObject = hitObject.parent;
-  }
-  if (!zombieList.includes(hitObject)) {
-    return null;
-  }
+  for (const zombie of zombieList) {
+    if (zombie.userData.isDead) {
+      continue;
+    }
 
-  const distance = hitObject.position.distanceTo(playerPosition);
-  if (distance > CONFIG.MELEE_DISTANCE) {
-    return null;
+    const torsoPosition = zombie.position.clone();
+    torsoPosition.y += 1.05;
+    const toTorso = torsoPosition.sub(attackOrigin);
+    const hitDistance = toTorso.dot(attackDirection);
+    if (hitDistance <= 0 || hitDistance > CONFIG.MELEE_DISTANCE) {
+      continue;
+    }
+
+    const closestPoint = attackOrigin.clone()
+      .addScaledVector(attackDirection, hitDistance);
+    const distanceFromAim = torsoPosition.distanceTo(closestPoint);
+    if (distanceFromAim <= 0.9 && hitDistance < nearestHitDistance) {
+      nearestHitDistance = hitDistance;
+      targetZombie = zombie;
+    }
   }
-  return hitObject;
+  return targetZombie;
 }
 
 function attackTargetZombie(targetZombie) {
@@ -1267,6 +1296,27 @@ function endGame() {
   gameOverScreen.classList.remove("is-hidden");
 }
 
+function requestGamePointerLock() {
+  if (state.isPointerLockUnavailable) {
+    return;
+  }
+
+  try {
+    const requestResult = renderer.domElement.requestPointerLock();
+    if (requestResult && typeof requestResult.catch === "function") {
+      requestResult.catch((error) => {
+        state.isPointerLockUnavailable = true;
+        console.warn("마우스 시야 고정을 사용할 수 없습니다.", error);
+        showMessage("마우스 잠금 없이도 마우스로 시야를 돌릴 수 있습니다.");
+      });
+    }
+  } catch (error) {
+    state.isPointerLockUnavailable = true;
+    console.warn("마우스 시야 고정을 사용할 수 없습니다.", error);
+    showMessage("마우스 잠금 없이도 마우스로 시야를 돌릴 수 있습니다.");
+  }
+}
+
 function restartGame() {
   state.health = CONFIG.PLAYER_MAX_HEALTH;
   state.isGameOver = false;
@@ -1278,9 +1328,10 @@ function restartGame() {
     scene.remove(zombie);
   }
   zombieList.length = 0;
+  state.zombieRespawnTimers.length = 0;
   resetPlayer();
   spawnZombies();
-  renderer.domElement.requestPointerLock();
+  requestGamePointerLock();
 }
 
 // ===== 10. 입력과 화면 =====
@@ -1394,7 +1445,43 @@ function buyShopItem(itemId) {
 function setOverlayPanel(panel, shouldOpen) {
   panel.classList.toggle("is-hidden", !shouldOpen);
   if (shouldOpen) {
+    state.isPaused = true;
     document.exitPointerLock();
+  }
+}
+
+function resumeGame() {
+  if (state.isStarted && !state.isGameOver) {
+    state.isPaused = false;
+    startButton.style.display = "none";
+    requestGamePointerLock();
+  }
+}
+
+function pauseGame() {
+  if (!state.isStarted || state.isGameOver) {
+    return;
+  }
+  state.isPaused = true;
+  state.keys = {};
+  state.isCrouching = false;
+  state.mouseButtons.left = false;
+  state.mouseButtons.right = false;
+  inventoryPanel.classList.add("is-hidden");
+  shopPanel.classList.add("is-hidden");
+  document.exitPointerLock();
+  startButton.textContent = "계속 플레이";
+  startButton.style.display = "block";
+}
+
+function toggleOverlayPanel(panel, otherPanel) {
+  const shouldOpen = panel.classList.contains("is-hidden");
+  if (shouldOpen) {
+    otherPanel.classList.add("is-hidden");
+  }
+  setOverlayPanel(panel, shouldOpen);
+  if (!shouldOpen) {
+    resumeGame();
   }
 }
 
@@ -1408,8 +1495,9 @@ function showMessage(text) {
 
 startButton.addEventListener("click", () => {
   state.isStarted = true;
+  state.isPaused = false;
   startButton.style.display = "none";
-  renderer.domElement.requestPointerLock();
+  requestGamePointerLock();
 });
 
 shopButton.addEventListener("click", () => {
@@ -1426,23 +1514,41 @@ inventoryButton.addEventListener("click", () => {
 
 closeShopButton.addEventListener("click", () => {
   setOverlayPanel(shopPanel, false);
-  if (state.isStarted) {
-    renderer.domElement.requestPointerLock();
-  }
+  resumeGame();
 });
 
 closeInventoryButton.addEventListener("click", () => {
   setOverlayPanel(inventoryPanel, false);
-  if (state.isStarted) {
-    renderer.domElement.requestPointerLock();
-  }
+  resumeGame();
 });
 
 document.addEventListener("pointerlockchange", () => {
-  if (document.pointerLockElement !== renderer.domElement && !state.isGameOver) {
+  const hasPointerLock = document.pointerLockElement === renderer.domElement;
+  const hasOpenPanel =
+    !inventoryPanel.classList.contains("is-hidden") ||
+    !shopPanel.classList.contains("is-hidden");
+
+  if (hasPointerLock) {
+    state.hasPointerLockSession = true;
+    state.isPaused = false;
+    startButton.style.display = "none";
+    clock.getDelta();
+  } else if (
+    state.isStarted &&
+    !state.isGameOver &&
+    !hasOpenPanel &&
+    state.hasPointerLockSession &&
+    !state.isPointerLockUnavailable
+  ) {
+    state.isPaused = true;
+    state.keys = {};
+    state.isCrouching = false;
+    state.mouseButtons.left = false;
+    state.mouseButtons.right = false;
     startButton.textContent = "계속 플레이";
     startButton.style.display = "block";
-  } else if (document.pointerLockElement === renderer.domElement) {
+  } else if (hasOpenPanel) {
+    state.isPaused = true;
     startButton.style.display = "none";
   }
 });
@@ -1452,7 +1558,7 @@ renderer.domElement.addEventListener("contextmenu", (event) => {
 });
 
 renderer.domElement.addEventListener("mousedown", (event) => {
-  if (!state.isStarted || document.pointerLockElement !== renderer.domElement) {
+  if (!state.isStarted || state.isPaused || state.isGameOver) {
     return;
   }
   if (event.button === 0) {
@@ -1483,7 +1589,11 @@ document.addEventListener("mouseup", (event) => {
 });
 
 document.addEventListener("mousemove", (event) => {
-  if (document.pointerLockElement !== renderer.domElement || state.isGameOver) {
+  if (
+    !state.isStarted ||
+    state.isPaused ||
+    state.isGameOver
+  ) {
     return;
   }
   const lookSensitivity = 0.0022;
@@ -1492,45 +1602,57 @@ document.addEventListener("mousemove", (event) => {
   state.pitch = Math.max(-Math.PI / 2 + 0.05, Math.min(Math.PI / 2 - 0.05, state.pitch));
 });
 
-document.addEventListener("keydown", (event) => {
-  state.keys[event.code] = true;
-  if (event.code === "ShiftLeft" || event.code === "ShiftRight") {
-    state.isCrouching = true;
-  }
-  if (event.code === "Space") {
-    event.preventDefault();
-    tryJump();
-  }
-  if (/^Digit[1-4]$/.test(event.code)) {
-    const slotIndex = Number(event.code.slice(-1));
-    selectInventorySlot(slotIndex);
-  }
-  if (event.code === "KeyF") {
-    attackNearestZombie();
-  }
-  if (event.code === "KeyI") {
-    renderInventoryPanel();
-    setOverlayPanel(inventoryPanel, !inventoryPanel.classList.contains("is-hidden"));
-  }
-  if (event.code === "KeyP") {
-    renderShopPanel();
-    setOverlayPanel(shopPanel, !shopPanel.classList.contains("is-hidden"));
-  }
-  if (event.code === "KeyR") {
-    resetWorld();
-  }
-  if (event.code === "Enter" && state.isGameOver) {
-    restartGame();
-  }
-});
-
-document.addEventListener("keyup", (event) => {
-  state.keys[event.code] = false;
-  if (event.code === "ShiftLeft" || event.code === "ShiftRight") {
-    if (!state.keys.ShiftLeft && !state.keys.ShiftRight) {
-      state.isCrouching = false;
+window.installGameKeyboardControls({
+  onKeyDown(code) {
+    state.keys[code] = true;
+    if (code === "ShiftLeft" || code === "ShiftRight") {
+      state.isCrouching = true;
     }
-  }
+  },
+  onKeyUp(code) {
+    state.keys[code] = false;
+    if (code === "ShiftLeft" || code === "ShiftRight") {
+      if (!state.keys.ShiftLeft && !state.keys.ShiftRight) {
+        state.isCrouching = false;
+      }
+    }
+  },
+  onJump: tryJump,
+  onEscape: pauseGame,
+  onSelectSlot(slotIndex) {
+    selectInventorySlot(slotIndex);
+  },
+  onAttack: attackNearestZombie,
+  onToggleInventory() {
+    if (!state.isStarted || state.isGameOver) {
+      return;
+    }
+    renderInventoryPanel();
+    toggleOverlayPanel(inventoryPanel, shopPanel);
+  },
+  onToggleShop() {
+    if (!state.isStarted || state.isGameOver) {
+      return;
+    }
+    renderShopPanel();
+    toggleOverlayPanel(shopPanel, inventoryPanel);
+  },
+  onResetWorld() {
+    if (state.isStarted && !state.isPaused && !state.isGameOver) {
+      resetWorld();
+    }
+  },
+  onRestart() {
+    if (state.isGameOver) {
+      restartGame();
+    }
+  },
+  onBlur() {
+    state.keys = {};
+    state.isCrouching = false;
+    state.mouseButtons.left = false;
+    state.mouseButtons.right = false;
+  },
 });
 
 window.addEventListener("resize", () => {
@@ -1544,14 +1666,19 @@ window.addEventListener("beforeunload", saveRpgProgress);
 
 // ===== 11. 메인 루프 =====
 function updateGame(dt) {
+  if (!state.isStarted || state.isPaused || state.isGameOver) {
+    return;
+  }
+
   updatePlayer(dt);
   updateZombies(dt);
+  updateZombieRespawns(dt);
   updateParticles(dt);
   updateChunks();
 
   if (state.mouseActionCooldownSeconds > 0) {
     state.mouseActionCooldownSeconds -= dt;
-  } else if (document.pointerLockElement === renderer.domElement) {
+  } else if (state.isStarted && !state.isPaused) {
     if (state.mouseButtons.left) {
       const targetZombie = getTargetZombie();
       if (targetZombie) {
