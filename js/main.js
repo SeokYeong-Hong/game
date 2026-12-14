@@ -11,6 +11,9 @@ const CONFIG = {
   RENDER_DISTANCE: 2,
   MAX_TERRAIN_HEIGHT: 15,
   WATER_LEVEL: 5,
+  WATER_GRAVITY_SCALE: 0.55,
+  WATER_SWIM_ACCELERATION: 24,
+  WATER_TERMINAL_SPEED: 3.2,
   WORLD_OBJECT_HEIGHT: 7,
   GRAVITY: 20,
   JUMP_POWER: 8,
@@ -144,6 +147,7 @@ const state = {
   lastMouseX: null,
   lastMouseY: null,
   isInWater: false,
+  isUnderwater: false,
   keys: {},
   level: 1,
   experience: 0,
@@ -639,13 +643,25 @@ function getNaturalObjectBlockType(x, y, z) {
 
 function getBlockTypeAt(x, y, z) {
   const blockKey = getBlockKey(x, y, z);
-  if (changedBlockMap.has(blockKey)) {
-    return changedBlockMap.get(blockKey);
+  const hasChangedBlock = changedBlockMap.has(blockKey);
+  const changedBlockType = changedBlockMap.get(blockKey);
+  if (hasChangedBlock && changedBlockType !== null) {
+    return changedBlockType;
   }
 
   const biome = getBiome(x, z);
   const terrainHeight = getTerrainHeight(x, z);
   if (y <= terrainHeight) {
+    if (hasChangedBlock) {
+      if (
+        y < CONFIG.WATER_LEVEL &&
+        terrainHeight <= CONFIG.WATER_LEVEL - 1 &&
+        getBlockTypeAt(x, y + 1, z) === "water"
+      ) {
+        return "water";
+      }
+      return null;
+    }
     if (y === terrainHeight) {
       if (biome === "desert") {
         return "sand";
@@ -670,20 +686,21 @@ function getBlockTypeAt(x, y, z) {
     return "stone";
   }
 
-  if (
-    biome !== "desert" &&
-    terrainHeight <= CONFIG.WATER_LEVEL - 1 &&
-    y <= CONFIG.WATER_LEVEL
-  ) {
+  if (terrainHeight <= CONFIG.WATER_LEVEL - 1 && y <= CONFIG.WATER_LEVEL) {
     return "water";
+  }
+  if (hasChangedBlock) {
+    return null;
   }
   return getNaturalObjectBlockType(x, y, z);
 }
 
 // ===== 5. 청크와 조합 인스턴스 =====
 const blockGeometry = new THREE.BoxGeometry(1, 1, 1);
+blockGeometry.translate(0.5, 0.5, 0.5);
 const waterSurfaceGeometry = new THREE.PlaneGeometry(1, 1);
 waterSurfaceGeometry.rotateX(-Math.PI / 2);
+const waterSideGeometry = new THREE.PlaneGeometry(1, 1);
 
 function createChunk(chunkX, chunkZ) {
   const chunkKey = getChunkKey(chunkX, chunkZ);
@@ -748,30 +765,91 @@ function createChunk(chunkX, chunkZ) {
     }
 
     if (blockType === "water") {
+      const waterBlockKeys = new Set(blockKeys);
       const surfaceKeys = blockKeys.filter((key) => {
         const [x, y, z] = key.split(",").map(Number);
-        return getBlockTypeAt(x, y + 1, z) !== "water";
+        const aboveKey = getBlockKey(x, y + 1, z);
+        return (
+          !waterBlockKeys.has(aboveKey) &&
+          getBlockTypeAt(x, y + 1, z) !== "water"
+        );
       });
-      if (surfaceKeys.length === 0) {
-        continue;
+      if (surfaceKeys.length > 0) {
+        const surfaceMesh = new THREE.InstancedMesh(
+          waterSurfaceGeometry,
+          blockMaterials.water[0],
+          surfaceKeys.length,
+        );
+        surfaceMesh.userData.blockKeys = surfaceKeys;
+        surfaceMesh.userData.chunkKey = chunkKey;
+        surfaceMesh.renderOrder = 1;
+        const surfaceTransform = new THREE.Object3D();
+        surfaceKeys.forEach((key, index) => {
+          const [x, y, z] = key.split(",").map(Number);
+          surfaceTransform.position.set(x + 0.5, y + 1, z + 0.5);
+          surfaceTransform.updateMatrix();
+          surfaceMesh.setMatrixAt(index, surfaceTransform.matrix);
+        });
+        surfaceMesh.instanceMatrix.needsUpdate = true;
+        chunkGroup.add(surfaceMesh);
       }
-      const surfaceMesh = new THREE.InstancedMesh(
-        waterSurfaceGeometry,
-        blockMaterials.water[0],
-        surfaceKeys.length,
-      );
-      surfaceMesh.userData.blockKeys = surfaceKeys;
-      surfaceMesh.userData.chunkKey = chunkKey;
-      surfaceMesh.renderOrder = 1;
-      const surfaceTransform = new THREE.Object3D();
-      surfaceKeys.forEach((key, index) => {
+
+      const sideInstances = [];
+      const exposedSides = [
+        { dx: 1, dz: 0, offsetX: 1, offsetZ: 0.5, rotationY: Math.PI / 2 },
+        { dx: -1, dz: 0, offsetX: 0, offsetZ: 0.5, rotationY: -Math.PI / 2 },
+        { dx: 0, dz: 1, offsetX: 0.5, offsetZ: 1, rotationY: 0 },
+        { dx: 0, dz: -1, offsetX: 0.5, offsetZ: 0, rotationY: Math.PI },
+      ];
+      for (const key of blockKeys) {
         const [x, y, z] = key.split(",").map(Number);
-        surfaceTransform.position.set(x, y + 1, z);
-        surfaceTransform.updateMatrix();
-        surfaceMesh.setMatrixAt(index, surfaceTransform.matrix);
-      });
-      surfaceMesh.instanceMatrix.needsUpdate = true;
-      chunkGroup.add(surfaceMesh);
+        for (const side of exposedSides) {
+          const neighborKey = getBlockKey(
+            x + side.dx,
+            y,
+            z + side.dz,
+          );
+          if (
+            !waterBlockKeys.has(neighborKey) &&
+            getBlockTypeAt(x + side.dx, y, z + side.dz) !== "water"
+          ) {
+            sideInstances.push({ key, x, y, z, side });
+          }
+        }
+      }
+
+      if (sideInstances.length > 0) {
+        const sideMesh = new THREE.InstancedMesh(
+          waterSideGeometry,
+          blockMaterials.water[0],
+          sideInstances.length,
+        );
+        sideMesh.userData.blockKeys = sideInstances.map((instance) => instance.key);
+        sideMesh.userData.chunkKey = chunkKey;
+        sideMesh.userData.isWaterSideVisual = true;
+        sideMesh.renderOrder = 1;
+        const sideTransform = new THREE.Object3D();
+        sideInstances.forEach((instance, index) => {
+          const { x, y, z, side } = instance;
+          const inset = 0.003;
+          const xPosition = side.offsetX === 1
+            ? x + 1 - inset
+            : side.offsetX === 0
+              ? x + inset
+              : x + side.offsetX;
+          const zPosition = side.offsetZ === 1
+            ? z + 1 - inset
+            : side.offsetZ === 0
+              ? z + inset
+              : z + side.offsetZ;
+          sideTransform.position.set(xPosition, y + 0.5, zPosition);
+          sideTransform.rotation.set(0, side.rotationY, 0);
+          sideTransform.updateMatrix();
+          sideMesh.setMatrixAt(index, sideTransform.matrix);
+        });
+        sideMesh.instanceMatrix.needsUpdate = true;
+        chunkGroup.add(sideMesh);
+      }
       continue;
     }
 
@@ -1115,6 +1193,9 @@ function resetPlayer() {
   state.verticalSpeed = 0;
   state.isOnGround = false;
   state.isCrouching = false;
+  state.isInWater = false;
+  state.isUnderwater = false;
+  document.body.classList.remove("is-underwater");
   state.yaw = 0;
   state.pitch = 0;
   syncCameraToPlayer();
@@ -1189,18 +1270,15 @@ function updatePlayer(dt) {
   const waterSurface = getPlayerWaterSurface(playerPosition);
   state.isInWater = Number.isFinite(waterSurface);
   if (state.isInWater) {
-    const bodyCenterY = playerPosition.y + getPlayerHeight() / 2;
-    const submergedDepth = Math.max(0, waterSurface - bodyCenterY);
-    const buoyancy = Math.min(1, submergedDepth);
-    state.verticalSpeed +=
-      (-CONFIG.GRAVITY * 0.18 + buoyancy * CONFIG.GRAVITY * 0.5) * dt;
+    state.verticalSpeed -=
+      CONFIG.GRAVITY * CONFIG.WATER_GRAVITY_SCALE * dt;
     if (state.keys.Space) {
-      state.verticalSpeed = Math.min(
-        3.2,
-        state.verticalSpeed + CONFIG.GRAVITY * dt,
-      );
+      state.verticalSpeed += CONFIG.WATER_SWIM_ACCELERATION * dt;
     }
-    state.verticalSpeed = Math.max(-3.2, Math.min(3.2, state.verticalSpeed));
+    state.verticalSpeed = Math.max(
+      -CONFIG.WATER_TERMINAL_SPEED,
+      Math.min(CONFIG.WATER_TERMINAL_SPEED, state.verticalSpeed),
+    );
   } else {
     state.verticalSpeed -= CONFIG.GRAVITY * dt;
   }
@@ -1246,6 +1324,12 @@ function updatePlayer(dt) {
     return;
   }
 
+  const finalWaterSurface = getPlayerWaterSurface(playerPosition);
+  state.isInWater = Number.isFinite(finalWaterSurface);
+  state.isUnderwater =
+    state.isInWater &&
+    playerPosition.y + getPlayerEyeHeight() < finalWaterSurface;
+  document.body.classList.toggle("is-underwater", state.isUnderwater);
   syncCameraToPlayer();
 }
 
@@ -1297,7 +1381,7 @@ function getTargetBlock(event) {
   const targets = [];
   for (const chunkGroup of chunkMap.values()) {
     chunkGroup.traverse((child) => {
-      if (child.isInstancedMesh) {
+      if (child.isInstancedMesh && !child.userData.isWaterSideVisual) {
         targets.push(child);
       }
     });
@@ -1408,7 +1492,7 @@ function breakTargetBlock(event) {
     target.position.y,
     target.position.z,
   );
-  if (!blockType) {
+  if (!blockType || blockType === "water") {
     return;
   }
 

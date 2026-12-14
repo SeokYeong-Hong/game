@@ -23,6 +23,26 @@ body.game-active * {
   height: 100%;
 }
 
+#underwater-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    radial-gradient(ellipse at center, rgba(47, 150, 190, 0.18), rgba(4, 45, 80, 0.4)),
+    linear-gradient(180deg, rgba(24, 108, 151, 0.2), rgba(5, 48, 88, 0.3));
+  transition: opacity 180ms ease;
+}
+
+body.is-underwater #underwater-overlay {
+  opacity: 1;
+}
+
+body.is-underwater #game-container canvas {
+  filter: saturate(0.72) brightness(0.78) contrast(0.92);
+}
+
 #start-button {
   position: absolute;
   left: 50%;
